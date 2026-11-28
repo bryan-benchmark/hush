@@ -1,18 +1,19 @@
-"use client";
-
-import { useEffect, useState } from "react";
-import { SportsDashboard } from "@/components/SportsDashboard";
-
-/** Same client-only gate as /label — see label/page.tsx. */
 export default function Home() {
-  const [ready, setReady] = useState(false);
-  useEffect(() => {
-    setReady(true);
-  }, []);
-
-  if (!ready) {
-    return <div className="shell" suppressHydrationWarning aria-busy="true" />;
-  }
-
-  return <SportsDashboard />;
+  return (
+    <main className="shell identity-shell">
+      <div className="atmosphere" aria-hidden="true" />
+      <header className="top">
+        <p className="tag">OHush</p>
+        <h1 className="identity-ask">The lab records the television. The morning queue is what still disagrees.</h1>
+      </header>
+      <nav className="identity-choices" aria-label="Lab">
+        <a href="/schedule">Schedule</a>
+        <p className="identity-note">What the two players are supposed to be on, half hour by half hour.</p>
+        <a href="/verdict">Verdict</a>
+        <p className="identity-note">The clips that finished the machines and still need a person.</p>
+        <a href="/farm">Farm</a>
+        <p className="identity-note">The labeling desk. Same password as the schedule and the verdict.</p>
+      </nav>
+    </main>
+  );
 }

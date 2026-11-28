@@ -19,12 +19,9 @@ export function middleware(request: NextRequest) {
       return NextResponse.next();
     }
 
-    // Home on ohush.co → verdict labeling (crowd stays at /crowd).
+    // Home is the public landing page. Crowd stays at /crowd.
     if (path === "/" || path === "") {
-      const home = request.nextUrl.clone();
-      home.pathname = "/verdict";
-      home.search = "";
-      return NextResponse.redirect(home);
+      return NextResponse.next();
     }
 
     // Solo /farm, /fleet, /verdict, /dashboard, /schedule on ohush.co — same password gate.
