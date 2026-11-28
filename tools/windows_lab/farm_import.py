@@ -206,12 +206,21 @@ def import_session(session_dir: Path, root: Path | None = None) -> dict[str, Any
     marker = take_dir / "source_session.json"
 
     if marker.is_file() and (take_dir / "audio.wav").is_file():
+        prep: dict[str, Any] | None = None
+        if not (take_dir / "label_manifest.json").is_file():
+            try:
+                from .farm_archive import prepare_take
+
+                prep = prepare_take(take_dir, delete_video=False, purge_stills=False)
+            except Exception as exc:  # noqa: BLE001
+                prep = {"ok": False, "error": str(exc)}
         return {
             "ok": True,
             "skipped": True,
             "take_dir": str(take_dir),
             "session_id": session_id,
             "reason": "already_imported",
+            "prepare": prep,
         }
 
     chunks = sorted(session_dir.glob("audio_*.wav"))
@@ -265,6 +274,13 @@ def import_session(session_dir: Path, root: Path | None = None) -> dict[str, Any
     shutil.copy2(meta_path, take_dir / "session_meta.json")
 
     enqueue = _enqueue_take(take_dir, root=root)
+    prep: dict[str, Any] | None = None
+    try:
+        from .farm_archive import prepare_take
+
+        prep = prepare_take(take_dir, delete_video=False, purge_stills=False)
+    except Exception as exc:  # noqa: BLE001
+        prep = {"ok": False, "error": str(exc)}
     return {
         "ok": True,
         "skipped": False,
@@ -274,6 +290,7 @@ def import_session(session_dir: Path, root: Path | None = None) -> dict[str, Any
         "audio": audio_info,
         "stills": stills_info,
         "enqueue": enqueue,
+        "prepare": prep,
     }
 
 

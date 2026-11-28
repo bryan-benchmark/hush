@@ -1,0 +1,25 @@
+---
+description: Booth is rare — ask owner before taking it; desk triage owns ADB
+alwaysApply: true
+---
+
+# Booth handoff (agent ↔ desk)
+
+**Default: do not use booth.** Owner preference — almost never. Ask the owner
+explicitly before `capture_pause on --booth` or `--owner-hold`. Do not take
+booth “just in case,” after thrash, or as a substitute for the desk command
+center (green hold / triage).
+
+What booth is (when owner says yes):
+- Temporary lock: desk skips Streamers ADB while someone manually navigates.
+- Agent: `capture_pause on --booth --why "…"`. Default **90m**, hard cap **6h**.
+- Owner teach: `capture_pause on --owner-hold --why "…"`. 6h cap.
+- Release: `python -m tools.windows_lab.capture_pause off` when done.
+
+Normal nights:
+- Desk command center owns ADB (status → triage → one fix).
+- Farm record with booth **off** and `do_record=true`.
+- Label overnight: `do_record=false` — hands off the TV; no booth required.
+
+If the owner has not approved booth and desk is fighting you, fix the
+orchestrator / triage path — do not paper over it with a booth lock.

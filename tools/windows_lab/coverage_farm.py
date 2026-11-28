@@ -139,8 +139,10 @@ REGIMENTED_BLOCKS: tuple[dict[str, Any], ...] = (
         "start": "12:00",
         "end": "17:00",
         "chunk_minutes": 20,
-        "channels": ("FOX_NEWS_US", "CNN_US", "ESPN_US", "CBS_LOCAL_FLAGSHIP"),
-        "why": "Afternoon: FOX NEWS + CNN primary; ESPN studio if news saturated",
+        # News/local only — ESPN often parks on off-air EPG slate midday.
+        # ESPN joins via sports prove-open / live event jobs, not blind daypart.
+        "channels": ("FOX_NEWS_US", "CNN_US", "CBS_LOCAL_FLAGSHIP", "NBC_LOCAL_FLAGSHIP"),
+        "why": "Afternoon: FOX NEWS + CNN + locals; ESPN only when prove-open shows live/studio",
     },
     {
         "id": "weekday_early_fringe",
@@ -806,6 +808,26 @@ def _prominence_rank(name: str) -> int:
         return len(PROMINENCE)
 
 
+# Live-NFL window ids from live_windows_et — MNF/TNF/Sunday/CFB only rise here.
+NFL_LIVE_WINDOW_IDS = frozenset(
+    {
+        "mnf_primetime",
+        "tnf_primetime",
+        "nfl_sunday",
+        "nfl_sunday_germany_morning",
+        "cfb_saturday",
+    }
+)
+
+
+def nfl_live_window_active(windows: list[dict[str, Any]] | None = None) -> bool:
+    """True when an NFL/CFB live window is active_now (not mid-morning ROI thrash)."""
+    rows = windows if windows is not None else live_windows_et()
+    return any(
+        w.get("active_now") and str(w.get("id") or "") in NFL_LIVE_WINDOW_IDS for w in rows
+    )
+
+
 def live_windows_et(now: datetime | None = None) -> list[dict[str, Any]]:
     """Heuristic upcoming live windows the agent should watch for.
 
@@ -850,7 +872,11 @@ def live_windows_et(now: datetime | None = None) -> list[dict[str, Any]]:
                 "start_local": "12:00",
                 "end_local": "23:30",
                 "priority": "live_event",
-                "note": "Main linear + sports nets; skip empty numbered NFL/NCAA rows.",
+                "note": (
+                    "Prefer live NFL Football / NFL 01–02 cards (NFL_SUN_LATE_A/B). "
+                    "Do not substitute Atlanta locals when they carry NBA or non-NFL. "
+                    "Skip ESPN+ Matchup studio and empty numbered rows."
+                ),
             }
         )
     # Mon
@@ -1080,17 +1106,29 @@ def coverage_gaps(root: Path | None = None, *, target_minutes: float = 30.0) -> 
 
 
 def _desk_max_streams(root: Path | None = None) -> int:
-    """K cap from progressive capacity when present, else registry."""
+    """K cap — same keys as desk_orchestrator so plan and desk agree."""
     root = ensure_data_layout(root)
     limits = root / "farm" / "desk_limits.json"
     if limits.is_file():
         try:
             data = json.loads(limits.read_text(encoding="utf-8"))
-            for key in ("max_streams", "max_concurrent", "clean_concurrent"):
+            for key in (
+                "OHUSH_DESK_MAX_STREAMS",
+                "max_streams",
+                "max_concurrent",
+                "clean_concurrent",
+                "max_ok_n",
+            ):
                 if data.get(key) is not None:
                     return max(1, int(data[key]))
         except Exception:
             pass
+    try:
+        env_k = int(__import__("os").environ.get("OHUSH_DESK_MAX_STREAMS") or 0)
+        if env_k > 0:
+            return env_k
+    except ValueError:
+        pass
     reg = load_registry(root)
     return max(1, int(reg.get("max_concurrent_streamers") or 3))
 
@@ -1187,14 +1225,20 @@ def build_demand_pool(
         except Exception:
             pass
 
+    nfl_live = nfl_live_window_active(windows)
+    sports_live = any(
+        w.get("active_now") and str(w.get("kind") or "sports") == "sports" for w in active_live
+    )
     scored: list[dict[str, Any]] = []
     for t in pool:
         cid = str(t.get("channel_id") or "")
+        cid_u = cid.upper()
         slot = str(t.get("slot") or "other")
+        genres = {str(g) for g in (t.get("genres") or [])}
         live_boost = 0
         if active_live and t.get("live_sensitive"):
             live_boost = 0
-            if "entertainment" in active_kinds and "live_awards" in (t.get("genres") or []):
+            if "entertainment" in active_kinds and "live_awards" in genres:
                 live_boost = -2  # sort key: lower is better
             elif "sports" in active_kinds and t.get("nav_route") in {
                 "ESPN_US",
@@ -1206,12 +1250,26 @@ def build_demand_pool(
                 live_boost = 0
         elif active_live and not t.get("live_sensitive"):
             live_boost = 2
-        mins = float(channel_mins.get(cid.upper(), 0.0))
+        # Outside real NFL/CFB windows, MNF/TNF/live_nfl must not win morning ROI.
+        # Blind ESPN midday parks on off-air EPG — only rise in sports live windows
+        # (regimented afternoon already drops ESPN from the daypart channel list).
+        band_peek = roi_band_for_target(t)
+        if (
+            band_peek == "live_nfl"
+            or cid_u in {"MNF", "TNF"}
+            or "live_nfl" in genres
+        ) and not nfl_live:
+            live_boost = max(int(live_boost), 9)
+        elif slot == "live_event" and not active_live:
+            live_boost = max(int(live_boost), 7)
+        elif cid_u in {"ESPN_US", "ESPN2_US", "TNT_US"} and not (nfl_live or sports_live):
+            live_boost = max(int(live_boost), 5)
+        mins = float(channel_mins.get(cid_u, 0.0))
         # Named nav/search always beats DMA locals (WAGA must not win over FOX NEWS).
         named_open = 0 if (t.get("nav_route") or t.get("search_query")) else 1
         local_penalty = 1 if t.get("any_us_local") else 0
-        regimen = block_rank.get(cid.upper(), 50)
-        band = roi_band_for_target(t)
+        regimen = block_rank.get(cid_u, 50)
+        band = band_peek
         roi = roi_rank_for_target(t)
         scarcity = data_scarcity_for(cid, roi_band=band, channel_minutes=mins)
         slot_gap = 0 if slot in gap_slots else 1
@@ -1326,16 +1384,95 @@ def build_capture_plan(
     iso = isolation_report(root)
     hier = hierarchy_snapshot(local)
     ranked = build_demand_pool(root, now=local, include_listings=include_listings)
+    # Checkpoint A done → chunks + dual_pack own the plan (90/10).
+    a: dict[str, Any] = {}
+    a_pack: list[dict[str, Any]] = []
+    a_chunks: list[dict[str, Any]] = []
+    try:
+        from .demand_sessions import rank_valuable_sessions
+
+        a = rank_valuable_sessions(
+            root=root,
+            horizon_hours=48,
+            top_n=10,
+            include_listings=include_listings,
+            research=False,  # trends already on disk; avoid double web hit
+            max_streams=k,
+        )
+        a_pack = list(a.get("dual_pack_now") or (a.get("now_slot") or {}).get("dual_pack") or [])
+        if not a_pack:
+            a_pack = list((a.get("now_slot") or {}).get("top") or a.get("sessions") or [])
+        a_chunks = list(a.get("chunks") or [])
+        boost = {
+            str(s.get("channel_id") or "").upper(): i
+            for i, s in enumerate(a_pack)
+            if s.get("openable", True)
+        }
+        if boost:
+            ranked = sorted(
+                ranked,
+                key=lambda t: (
+                    boost.get(str(t.get("channel_id") or "").upper(), 99),
+                    t.get("_score") or (),
+                ),
+            )
+    except Exception:
+        a = {}
+        a_pack = []
+        a_chunks = []
     gap_slots = {g["slot"] for g in gaps if g["gap_validated_minutes"] > 0}
     block = active_regimented_block(local)
-    effective_chunk = int((block or {}).get("chunk_minutes") or chunk_minutes)
+    effective_chunk = int(
+        (a.get("slot_minutes") if a else None)
+        or (block or {}).get("chunk_minutes")
+        or chunk_minutes
+    )
     regimen_chunks = regimented_chunks_ahead(local, hours=48, max_streams=max(k, 2))
+    # A timeline wins; regimen is fallback only.
+    plan_chunks = a_chunks[:96] if a_chunks else regimen_chunks[:72]
+
+    # Resolve demand-pool row (nav/local metadata) for a channel id.
+    by_cid = {
+        str(t.get("channel_id") or "").upper(): t for t in ranked if t.get("channel_id")
+    }
 
     assignments: list[dict[str, Any]] = []
     used_channels: set[str] = set()
+    # Primary: Checkpoint A dual_pack order → seats.
+    select_queue: list[dict[str, Any]] = []
+    for s in a_pack:
+        cid = str(s.get("channel_id") or "").upper()
+        if not cid or cid in used_channels:
+            continue
+        meta = dict(by_cid.get(cid) or {})
+        if not meta:
+            meta = {
+                "channel_id": cid,
+                "shortcut_id": cid,
+                "guide_name": s.get("title") or cid,
+                "nav_route": s.get("nav_route") or (cid if cid.endswith("_US") else None),
+                "open_via": s.get("open_via"),
+                "slot": "checkpoint_a",
+                "prominence": s.get("roi_band") or "checkpoint_a",
+                "roi_rank": s.get("rank"),
+                "genres": [],
+            }
+        meta["_a_why"] = s.get("why") or "checkpoint_a_dual_pack"
+        meta["_from_checkpoint_a"] = True
+        select_queue.append(meta)
+        used_channels.add(cid)
+    # Fallback fill from ranked demand if A under-filled seats.
+    for target in ranked:
+        cid = str(target.get("channel_id") or "").upper()
+        if not cid or cid in used_channels:
+            continue
+        select_queue.append(target)
+        used_channels.add(cid)
+
+    used_channels = set()
     for inst in instances:
         pick = None
-        for target in ranked:
+        for target in select_queue:
             cid = str(target.get("channel_id") or "")
             if not cid or cid in used_channels:
                 continue
@@ -1351,6 +1488,10 @@ def build_capture_plan(
             f"top_k={len(instances)}",
             f"roi={pick.get('roi_rank', '?')}",
         ]
+        if pick.get("_from_checkpoint_a"):
+            reason_parts.insert(0, "checkpoint_a_dual_pack")
+        if pick.get("_a_why"):
+            reason_parts.append(str(pick.get("_a_why")))
         if block:
             reason_parts.append(f"block={block.get('id')}")
         if pick.get("slot") in gap_slots:
@@ -1414,6 +1555,7 @@ def build_capture_plan(
                 "open_hint": pick.get("open_hint"),
                 "label": pick.get("guide_name") or pick["channel_id"],
                 "why": ", ".join(reason_parts),
+                "from_checkpoint_a": bool(pick.get("_from_checkpoint_a")),
                 "do_not_apply_example_recipe": True,
                 "dataset_tags": (
                     {
@@ -1434,18 +1576,30 @@ def build_capture_plan(
         )
 
     plan = {
-        "version": 3,
+        "version": 4,
         "built_utc": now.isoformat(),
         "local_et": local.isoformat(),
         "daypart": dp,
         "hierarchy": hier,
+        "checkpoint_a": {
+            "ok": bool(a.get("ok")),
+            "checkpoint": a.get("checkpoint") or "A_done",
+            "slot_count": a.get("slot_count"),
+            "chunk_count": len(plan_chunks),
+            "dual_pack_now": [
+                {"channel_id": p.get("channel_id"), "title": p.get("title")}
+                for p in a_pack[:k]
+            ],
+            "path": a.get("path"),
+        },
         "roi_ladder": list(ROI_LADDER),
         "record_priority": record_priority_queue(
             root, now=local, include_listings=include_listings, limit=16
         ),
         "regimented_block": block,
-        "regimented_chunks_48h": regimen_chunks[:72],
+        "regimented_chunks_48h": plan_chunks,
         "chunk_minutes": effective_chunk,
+        "chunks_source": "checkpoint_a" if a_chunks else "regimented_fallback",
         "live_windows": windows,
         "live_preempt": bool(active_live),
         "live_kind": hier.get("live_kind"),
@@ -1565,6 +1719,31 @@ def schedule_from_plan(
         hold_correct = bool(a.get("on_correct_channel") or a.get("action") == "hold")
         existing = _active_plan_job_for_instance(iid, cid, root)
         if existing:
+            # Keep live jobs on hold-first touch flags (stop legacy nav-on-start).
+            if not dry_run:
+                try:
+                    from .scheduler import load_jobs, save_jobs
+                    from .touch_channel import stamp_job_touch_fields
+
+                    data = load_jobs(root)
+                    action = str(a.get("action") or ("hold" if hold_correct else "retune"))
+                    for j in data.get("jobs") or []:
+                        if str(j.get("job_id")) != str(existing.get("job_id")):
+                            continue
+                        stamped = stamp_job_touch_fields(
+                            j,
+                            hold_if_on_air=bool(a.get("hold_if_on_air", True)),
+                            touch_channel=a.get("touch_channel"),
+                            action=action,
+                        )
+                        j["hold_if_on_air"] = stamped["hold_if_on_air"]
+                        j["touch_channel"] = stamped["touch_channel"]
+                        if not stamped["touch_channel"]:
+                            j["apply_channel"] = False
+                        break
+                    save_jobs(data, root)
+                except Exception:  # noqa: BLE001
+                    pass
             skipped.append(
                 {
                     "reason": (
@@ -1576,38 +1755,32 @@ def schedule_from_plan(
                     "channel_id": cid,
                     "job_id": existing.get("job_id"),
                     "hold": hold_correct,
+                    "touch_channel": bool(a.get("touch_channel"))
+                    if a.get("touch_channel") is not None
+                    else (False if hold_correct else True),
                 }
             )
-            # Ensure soft lock points at this job when free / starting_*.
-            # Never nav — player already correct or job already locked.
-            if not dry_run:
-                lock = get_lock("streamers", iid, root=root)
-                sess = str((lock or {}).get("session_id") or "")
-                if not lock or sess.startswith("starting_"):
-                    if lock and str(lock.get("job_id") or "") != str(existing.get("job_id")):
-                        release("streamers", iid, root=root)
-                    ok, _row = acquire(
-                        "streamers",
-                        iid,
-                        session_id=f"starting_{existing['job_id']}",
-                        job_id=str(existing["job_id"]),
-                        root=root,
-                        allow_upgrade_job_id=str(existing["job_id"]),
-                    )
-                    if not ok and sess.startswith("starting_"):
-                        release("streamers", iid, root=root)
-                        acquire(
-                            "streamers",
-                            iid,
-                            session_id=f"starting_{existing['job_id']}",
-                            job_id=str(existing["job_id"]),
-                            root=root,
-                        )
+            # Do NOT take starting_ locks under the desk PID — that made
+            # instance_tick think the player was busy and reopen, then run-due
+            # opened again. Soft locks belong to run-due / session only.
             continue
         mins = float(chunk_minutes or a.get("chunk_minutes") or 20)
         guide = None
         if a.get("search_query"):
             guide = {"search_query": a["search_query"], "title_hint": a.get("guide_name")}
+        from .touch_channel import stamp_job_touch_fields
+
+        action = str(a.get("action") or ("hold" if hold_correct else "retune"))
+        stamped = stamp_job_touch_fields(
+            {
+                "hold_if_on_air": bool(a.get("hold_if_on_air", True)),
+                "touch_channel": a.get("touch_channel"),
+                "apply_channel": False,
+            },
+            hold_if_on_air=bool(a.get("hold_if_on_air", True)),
+            touch_channel=a.get("touch_channel"),
+            action=action,
+        )
         payload = {
             "source_kind": "streamers",
             "channel_id": cid,
@@ -1620,7 +1793,9 @@ def schedule_from_plan(
             "open_via": a.get("open_via"),
             "nav_route": a.get("nav_route"),
             "guide": guide,
-            "apply_channel": False,
+            "apply_channel": bool(stamped.get("apply_channel", False)),
+            "hold_if_on_air": bool(stamped.get("hold_if_on_air", True)),
+            "touch_channel": bool(stamped.get("touch_channel")),
         }
         if dry_run:
             created.append({"dry_run": True, **payload})
@@ -1652,22 +1827,12 @@ def schedule_from_plan(
             open_via=str(a.get("open_via") or "") or None,
             nav_route=str(a.get("nav_route") or "") or None,
             guide=guide,
-            apply_channel=False,
+            apply_channel=bool(stamped.get("apply_channel", False)),
+            hold_if_on_air=bool(stamped.get("hold_if_on_air", True)),
+            touch_channel=bool(stamped.get("touch_channel")),
             root=root,
         )
-        try:
-            ok, row = acquire(
-                "streamers",
-                iid,
-                session_id=f"starting_{job['job_id']}",
-                job_id=job["job_id"],
-                root=root,
-                allow_upgrade_job_id=job["job_id"],
-            )
-            if not ok:
-                job = {**job, "lock_error": "acquire_failed", "existing_lock": row}
-        except Exception as exc:  # noqa: BLE001
-            job = {**job, "lock_error": str(exc)}
+        # Soft starting_ locks are owned by run-due / session — not desk publish.
         created.append(job)
 
     out = {

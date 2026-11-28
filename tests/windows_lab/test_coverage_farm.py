@@ -15,12 +15,15 @@ from tools.windows_lab.config import ensure_data_layout
 from tools.windows_lab.coverage_farm import (
     build_capture_plan,
     build_coverage_board,
+    build_demand_pool,
     capacity_report,
     daypart_for,
     dispatch_report,
     farm_label_dir,
     fill_order_for,
     hierarchy_snapshot,
+    nfl_live_window_active,
+    live_windows_et,
     seed_queue_from_streamers_takes,
 )
 
@@ -82,3 +85,23 @@ def test_seed_queue_from_synthetic_take(data_root: Path):
     assert len(queue) == 3
     key = (farm_label_dir(data_root) / "key.jsonl").read_text(encoding="utf-8").strip().splitlines()
     assert len(key) == 3
+
+
+def test_weekday_morning_demotes_mnf_espn():
+    """ROI must not arm MNF/ESPN mid-morning outside the NFL live window."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    et = ZoneInfo("America/New_York")
+    morning = datetime(2026, 11, 23, 11, 20, tzinfo=et)  # Mon mid-morning
+    evening = datetime(2026, 11, 23, 20, 30, tzinfo=et)
+    assert nfl_live_window_active(live_windows_et(morning)) is False
+    assert nfl_live_window_active(live_windows_et(evening)) is True
+    top = [
+        t.get("channel_id")
+        for t in build_demand_pool(now=morning, include_listings=False)[:4]
+    ]
+    assert "MNF" not in top
+    assert "TNF" not in top
+    assert "ESPN_US" not in top
+    assert "ESPN2_US" not in top

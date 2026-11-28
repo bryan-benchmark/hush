@@ -115,11 +115,83 @@ def save_bookings(bookings: list[dict[str, Any]], *, root: Path | None = None) -
         "bookings": bookings,
         "lesson": (
             "Booked windows override the auto regimented plan for that ET range. "
-            "Desk uses an active booking as assignments when no now-hold override is set."
+            "Desk uses an active booking as assignments when no now-hold override is set. "
+            "Capture bookings never cover the Lab label window (default 02:00–06:00 ET) — "
+            "'rest of the night' ends at label start."
         ),
     }
     path.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
     return path
+
+
+def _label_hours(root: Path | None = None) -> tuple[int, int]:
+    try:
+        from .fleet_daypart import label_window_hours
+
+        return label_window_hours(root)
+    except Exception:  # noqa: BLE001
+        return 2, 6
+
+
+def next_label_start_et(when: datetime, *, root: Path | None = None) -> datetime:
+    """Next Lab label-window open (default 02:00 ET) strictly after ``when``."""
+    start_h, _end_h = _label_hours(root)
+    local = when.astimezone(ET)
+    cand = local.replace(hour=start_h, minute=0, second=0, microsecond=0)
+    if local >= cand:
+        cand = cand + timedelta(days=1)
+    return cand
+
+
+def clamp_capture_booking_to_label_window(
+    start: datetime,
+    end: datetime,
+    *,
+    root: Path | None = None,
+    skip: bool = False,
+) -> tuple[datetime, datetime, dict[str, Any]]:
+    """Hard rule: capture bookings stop at label start (02:00 ET by default).
+
+    Skip/holes may cover the label window (they mean 'do not capture'). Starting
+    inside the label window snaps to label end so a booking cannot arm tape then.
+    """
+    start = start.astimezone(ET)
+    end = end.astimezone(ET)
+    label_start_h, label_end_h = _label_hours(root)
+    meta: dict[str, Any] = {
+        "clamped": False,
+        "label_start_hour_et": label_start_h,
+        "label_end_hour_et": label_end_h,
+    }
+    if skip:
+        return start, end, meta
+
+    def in_label(dt: datetime) -> bool:
+        h = dt.astimezone(ET).hour
+        if label_start_h == label_end_h:
+            return False
+        if label_start_h < label_end_h:
+            return label_start_h <= h < label_end_h
+        return h >= label_start_h or h < label_end_h
+
+    if in_label(start):
+        snapped = start.replace(hour=label_end_h, minute=0, second=0, microsecond=0)
+        if snapped <= start:
+            snapped = snapped + timedelta(days=1)
+            snapped = snapped.replace(hour=label_end_h, minute=0, second=0, microsecond=0)
+        meta["clamped"] = True
+        meta["reason"] = "start_inside_label_window"
+        meta["was_start_et"] = start.isoformat()
+        start = snapped
+
+    boundary = next_label_start_et(start, root=root)
+    if end > boundary:
+        meta["clamped"] = True
+        meta["reason"] = meta.get("reason") or "end_past_label_start"
+        meta["was_end_et"] = end.isoformat()
+        meta["clamped_end_et"] = boundary.isoformat()
+        end = boundary
+    return start, end, meta
 
 
 def active_booking_at(
@@ -142,21 +214,54 @@ def active_booking_at(
     return None
 
 
+def _shortcut_meta(channel_id: str, *, root: Path | None = None) -> dict[str, Any]:
+    """Merge taught open shortcuts so bookings get search_query / titles."""
+    try:
+        from .streamers_open import load_shortcuts
+
+        data = load_shortcuts(root) or {}
+        sc = (data.get("shortcuts") or {}).get(str(channel_id)) or {}
+        if isinstance(sc, dict) and sc:
+            return sc
+    except Exception:
+        pass
+    try:
+        path = ensure_data_layout(root) / "indexes" / "streamers_open_shortcuts.json"
+        if path.is_file():
+            data = json.loads(path.read_text(encoding="utf-8"))
+            sc = (data.get("shortcuts") or {}).get(str(channel_id)) or {}
+            if isinstance(sc, dict) and sc:
+                return sc
+    except Exception:
+        pass
+    return {}
+
+
 def _make_channel_assignment(
     instance_id: str,
     channel_id: str,
     *,
     chunk_minutes: int = 20,
+    root: Path | None = None,
 ) -> dict[str, Any]:
     meta = catalog_lookup(channel_id)
+    sc = _shortcut_meta(channel_id, root=root)
     nav = str(meta.get("nav_route") or "").strip() or None
     if not nav and channel_id.endswith("_US"):
         nav = channel_id
-    search_q = meta.get("search_query")
-    open_via = meta.get("open_via")
+    # Prefer taught shortcut search (locals) over empty catalog fields.
+    search_q = sc.get("search_query") or meta.get("search_query")
+    if isinstance(search_q, str):
+        search_q = search_q.strip() or None
+    open_via = meta.get("open_via") or sc.get("open_via")
     if not open_via:
         open_via = "nav" if nav else ("search" if search_q else None)
-    label = str(meta.get("short") or meta.get("label") or channel_id)
+    label = str(
+        sc.get("channel_title")
+        or meta.get("short")
+        or meta.get("label")
+        or channel_id
+    )
     return {
         "instance_id": instance_id,
         "channel_id": channel_id,
@@ -166,9 +271,9 @@ def _make_channel_assignment(
         "search_query": search_q,
         "label": label,
         "guide_name": label,
-        "kind": meta.get("kind"),
+        "kind": meta.get("kind") or sc.get("kind"),
         "airs_on": meta.get("airs_on") or "",
-        "group": meta.get("group") or "",
+        "group": meta.get("group") or sc.get("group") or "",
         "chunk_minutes": int(chunk_minutes or 20),
         "media": "av",
         "hold_if_on_air": True,
@@ -213,7 +318,118 @@ def _assignments_from_booking(
     for iid, cid in zip(fleet, channels):
         if not cid:
             continue
-        rows.append(_make_channel_assignment(iid, cid, chunk_minutes=mins))
+        rows.append(_make_channel_assignment(iid, cid, chunk_minutes=mins, root=root))
+    return rows
+
+
+def _now_chunk(
+    chunks: list[dict[str, Any]],
+    *,
+    now: datetime | None = None,
+) -> dict[str, Any] | None:
+    """Pick the chunk covering *now* (or the soonest forward non-skip row)."""
+    local = now or _now_et()
+    forward: dict[str, Any] | None = None
+    for c in chunks or []:
+        if c.get("skip"):
+            continue
+        start = _parse_et(c.get("start_et"))
+        end = _parse_et(c.get("end_et"))
+        if start is None or end is None:
+            continue
+        if start <= local < end:
+            return dict(c)
+        if forward is None and end > local:
+            forward = dict(c)
+    return forward
+
+
+def _assignments_from_now_chunk(
+    chunk: dict[str, Any],
+    *,
+    root: Path,
+    plan_assignments: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """Map fleet seats → current timeline channels (schedule feeds streams).
+
+    Plan snapshot metadata (local / preferred_markets / why) is kept when the
+    channel id matches; otherwise a fresh catalog row is built.
+    """
+    fleet = _fleet_pair(root)
+    channels = [str(c).strip() for c in (chunk.get("channels") or []) if str(c).strip()]
+    if not channels:
+        return []
+    mins = int(chunk.get("chunk_minutes") or 20)
+    by_plan = {
+        str(a.get("instance_id") or ""): dict(a)
+        for a in (plan_assignments or [])
+        if isinstance(a, dict)
+    }
+    by_cid = {
+        str(a.get("channel_id") or "").upper(): dict(a)
+        for a in (plan_assignments or [])
+        if isinstance(a, dict) and a.get("channel_id")
+    }
+    rows: list[dict[str, Any]] = []
+    for i, iid in enumerate(fleet):
+        if i >= len(channels):
+            break
+        cid = channels[i]
+        base = _make_channel_assignment(iid, cid, chunk_minutes=mins, root=root)
+        # Prefer plan row with same channel (keeps local / open_command).
+        prior = by_cid.get(cid.upper()) or {}
+        seat_prior = by_plan.get(iid) or {}
+        if str(seat_prior.get("channel_id") or "").upper() == cid.upper():
+            prior = seat_prior or prior
+        for k in (
+            "local",
+            "any_us_local",
+            "preferred_markets",
+            "open_command",
+            "dataset_tags",
+            "genres",
+            "prominence",
+            "slot",
+            "open_hint",
+            "why",
+            "group",
+            "number",
+            "guide_name",
+            "label",
+            "nav_route",
+            "search_query",
+            "open_via",
+            "shortcut_id",
+        ):
+            if prior.get(k) not in (None, "", [], {}):
+                base[k] = prior[k]
+        base["from_now_chunk"] = True
+        base["chunk_block_id"] = chunk.get("block_id")
+        base["chunk_start_et"] = chunk.get("start_et")
+        base["chunk_end_et"] = chunk.get("end_et")
+        if chunk.get("why") and not base.get("why"):
+            base["why"] = chunk.get("why")
+        show = next(
+            (
+                p
+                for p in (chunk.get("dual_pack") or [])
+                if str(p.get("channel_id") or "").upper() == cid.upper()
+            ),
+            {},
+        )
+        if show.get("title"):
+            base["title"] = show["title"]
+            base["schedule_child"] = show["title"]
+        if show.get("schedule_guide_row"):
+            base["schedule_guide_row"] = show["schedule_guide_row"]
+            base["schedule_child"] = show["schedule_guide_row"]
+        if show.get("schedule_parents"):
+            base["schedule_parents"] = list(show["schedule_parents"])
+        if show.get("schedule_parent"):
+            base["schedule_parent"] = show["schedule_parent"]
+        if show.get("open_via"):
+            base["open_via"] = show["open_via"]
+        rows.append(base)
     return rows
 
 
@@ -233,7 +449,7 @@ def normalize_bookings(bookings: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
     Frictionless rule: one clock window → at most one row. Later fills win per
     player side (stream_a / stream_b). Skip punches holes. Consecutive identical
-    windows merge.
+    windows merge. Capture rows are cut at the next label start (02:00 ET).
     """
     parsed: list[dict[str, Any]] = []
     for b in bookings:
@@ -242,6 +458,11 @@ def normalize_bookings(bookings: list[dict[str, Any]]) -> list[dict[str, Any]]:
         start = _parse_et(b.get("start_et"))
         end = _parse_et(b.get("end_et"))
         if start is None or end is None or end <= start:
+            continue
+        start, end, _clamp = clamp_capture_booking_to_label_window(
+            start, end, skip=bool(b.get("skip"))
+        )
+        if end <= start:
             continue
         parsed.append({**b, "_start": start, "_end": end, "_set": _booking_set_utc(b)})
     if not parsed:
@@ -345,7 +566,8 @@ def upsert_booking(
     """Create or update a booked window (or skip/remove a hole in the auto plan).
 
     Overlaps are normalized frictionlessly: one clock window → one dual-stream
-    row; later player fills win on that side only.
+    row; later player fills win on that side only. Capture ends at the next
+    label-window open (02:00 ET default) — never through 02–06 labelling.
     """
     root = ensure_data_layout(root)
     start = _parse_et(body.get("start_et"))
@@ -354,9 +576,19 @@ def upsert_booking(
         return {"ok": False, "error": "need_start_et_and_end_et"}
     if end <= start:
         return {"ok": False, "error": "end_must_be_after_start"}
+    skip = bool(body.get("skip"))
+    start, end, clamp_meta = clamp_capture_booking_to_label_window(
+        start, end, root=root, skip=skip
+    )
+    if end <= start:
+        return {
+            "ok": False,
+            "error": "empty_after_label_clamp",
+            "clamp": clamp_meta,
+            "detail": "Booking fell entirely inside the 02:00–06:00 ET label window",
+        }
     if (end - start).total_seconds() > 12 * 3600:
         return {"ok": False, "error": "max_12h_block"}
-    skip = bool(body.get("skip"))
     stream_a = str(body.get("stream_a") or "").strip()
     stream_b = str(body.get("stream_b") or "").strip()
     fill_side = str(body.get("fill_side") or "").strip().lower()  # "a" | "b" | ""
@@ -386,6 +618,14 @@ def upsert_booking(
             stream_b = stream_b or inherited_b or "FOX_NEWS_US"
         else:
             stream_a = stream_a or inherited_a or "FOX_NEWS_US"
+    why = str(
+        body.get("why")
+        or ("removed from schedule UI" if skip else "booked in schedule UI")
+    ).strip()
+    if clamp_meta.get("clamped") and not skip:
+        why = (why + " · clamped to label start 02:00 ET").strip(" ·")[:160]
+    else:
+        why = why[:160]
     row = {
         "id": bid,
         "start_et": start.isoformat(),
@@ -393,19 +633,25 @@ def upsert_booking(
         "stream_a": None if skip else (stream_a or None),
         "stream_b": None if skip else (stream_b or None),
         "skip": skip,
-        "why": str(
-            body.get("why")
-            or ("removed from schedule UI" if skip else "booked in schedule UI")
-        ).strip()[:160],
+        "why": why,
         "set_by": str(body.get("set_by") or "schedule_ui"),
         "set_utc": _now_utc().isoformat(),
     }
+    if clamp_meta.get("clamped"):
+        row["label_clamp"] = clamp_meta
     rows = [b for b in rows if str(b.get("id")) != bid]
     rows.append(row)
     rows = normalize_bookings(rows)
     path = save_bookings(rows, root=root)
     board = publish_recording_schedule(root, rebuild_plan=True)
-    return {"ok": True, "booking": row, "path": str(path), "board": board, "normalized": True}
+    return {
+        "ok": True,
+        "booking": row,
+        "path": str(path),
+        "board": board,
+        "normalized": True,
+        "clamp": clamp_meta,
+    }
 
 
 def delete_booking(
@@ -524,8 +770,13 @@ def _load_json(path: Path) -> Any:
 
 
 def load_override(root: Path | None = None) -> dict[str, Any] | None:
-    """Active agent overwrite, or None if missing/expired."""
-    raw = _load_json(override_path(root))
+    """Active agent overwrite, or None if missing/expired.
+
+    Overrides only pick channels — they never turn record off (see record_policy).
+    Expired files are deleted so they cannot linger as green-hold residue.
+    """
+    path = override_path(root)
+    raw = _load_json(path)
     if not isinstance(raw, dict) or not raw.get("assignments"):
         return None
     hold = str(raw.get("hold_until_utc") or "").strip()
@@ -535,6 +786,10 @@ def load_override(root: Path | None = None) -> dict[str, Any] | None:
             if until.tzinfo is None:
                 until = until.replace(tzinfo=timezone.utc)
             if _now_utc() > until:
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
                 return None
         except ValueError:
             pass
@@ -903,8 +1158,8 @@ def priority_switches(now: datetime | None = None) -> list[dict[str, Any]]:
             "id": "nfl_sunday",
             "label": "NFL Sunday slate",
             "kind": "sports",
-            "stream_a": "ESPN_US",
-            "stream_b": "FOX_LOCAL_FLAGSHIP",
+            "stream_a": "NFL_SUN_LATE_A",
+            "stream_b": "NFL_SUN_LATE_B",
             "chunk_minutes": 60,
             "hold_hours": 6,
             "hot_when": {"weekdays": (6,), "window_ids": ("nfl_sunday", "nfl_sunday_germany_morning")},
@@ -1151,6 +1406,7 @@ def set_override(
                 a.get("chunk_minutes") or chunk_minutes or 20
             ),
             "media": str(a.get("media") or "av"),
+            # Channel preference only — never a record-off gate.
             "hold_if_on_air": True,
         }
         rows.append(row)
@@ -1164,9 +1420,9 @@ def set_override(
         "hold_until_utc": hold_until_utc,
         "assignments": rows,
         "lesson": (
-            "Desk uses these assignments instead of auto demand-pool. "
-            "Clear with recording_schedule clear-override or delete "
-            f"{OVERRIDE_NAME}."
+            "Overrides pick channels only — they do not stop tape. "
+            "Record on/off is record_policy (24/7 except 02–06 ET, password to escape). "
+            f"Clear with recording_schedule clear-override or delete {OVERRIDE_NAME}."
         ),
     }
     path = override_path(root)
@@ -1231,6 +1487,10 @@ def _player_rows(root: Path) -> list[dict[str, Any]]:
                 "ui_kind": st.get("ui_kind"),
                 "program_key": st.get("program_key"),
                 "intended_hold_channel_id": st.get("intended_hold_channel_id"),
+                "verified_channel_id": st.get("verified_channel_id"),
+                "verified_unix": st.get("verified_unix"),
+                "verified_via": st.get("verified_via"),
+                "verified_session_id": st.get("verified_session_id"),
                 "last_reason": st.get("last_reason") or st.get("reason"),
                 "ok": st.get("ok"),
                 "updated_utc": st.get("utc"),
@@ -1347,34 +1607,300 @@ def _collapse_timeline(
     return forward[:36]
 
 
-def _on_correct_channel(player: dict[str, Any], assignment: dict[str, Any]) -> bool:
-    """Cheap hold check: intended id matches hold stamp / non-local for news nav."""
-    want = str(assignment.get("channel_id") or "").upper()
-    nav = str(assignment.get("nav_route") or "").upper()
-    hold = str(player.get("intended_hold_channel_id") or "").upper()
-    if want and hold and want == hold and player.get("last_reason") in {
-        "already_healthy",
-        "identity_on_air_healthy",
-        None,
-        "",
-    }:
-        # Weak — prefer not local DMA when news nav is intended.
-        pass
-    calls = str(player.get("local_calls") or "").upper()
-    net = str(player.get("local_network") or "").upper()
-    # Named national news/sports: local FOX/CBS/NBC calls mean WRONG.
-    if nav in {"FOX_NEWS_US", "CNN_US", "ESPN_US", "ESPN2_US", "TNT_US"}:
-        if calls and net in {"FOX", "CBS", "NBC", "ABC"}:
-            return False
-        if hold == want and player.get("ok") is not False:
-            return True
-        # Fullscreen dump often blanks identity — treat intended hold + playing as hold.
-        if hold == want and str(player.get("ui_kind") or "").startswith("player"):
-            return True
+def session_id_matches_channel(session_id: str | None, channel_id: str | None) -> bool:
+    """True when live lock session_id embeds the board channel (not ON_AIR filler).
+
+    This is a label check only — never treat it as glass identity.
+    """
+    sid = str(session_id or "").upper()
+    want = str(channel_id or "").upper().strip()
+    if not sid or not want:
         return False
-    if want and hold == want:
+    if want in {"", "ON_AIR", "ON_AIR_CONTINUE"}:
+        return "ON_AIR" in sid
+    # Named want cannot be "correct" on filler session names.
+    if "ON_AIR_CONTINUE" in sid or sid.endswith("_ON_AIR") or "_ON_AIR_" in sid:
+        return False
+    token = f"_{want}_"
+    return token in f"_{sid}_" or sid.endswith(f"_{want}") or f"_{want}" in sid
+
+
+def _identity_blob(player: dict[str, Any] | None) -> str:
+    pl = player or {}
+    return " ".join(
+        str(pl.get(k) or "")
+        for k in (
+            "selected_title",
+            "program_title",
+            "program_key",
+            "network",
+            "calls",
+            "local_calls",
+            "local_network",
+            "local_market",
+            "market",
+            "channel_id",
+        )
+    ).upper()
+
+
+def live_identity_matches_channel(
+    player: dict[str, Any] | None,
+    channel_id: str | None,
+) -> dict[str, Any]:
+    """Glass/UI identity vs board want. Session labels and stamps do not count.
+
+    Returns {ok, why, blob}.
+    """
+    want = str(channel_id or "").upper().strip()
+    pl = player or {}
+    blob = _identity_blob(pl)
+    ui = str(pl.get("ui_kind") or "").lower()
+    if want in {"", "ON_AIR", "ON_AIR_CONTINUE"}:
+        return {"ok": True, "why": "filler_want", "blob": blob}
+    if ui in {
+        "guide",
+        "guide_like",
+        "guide_rail",
+        "section_grid",
+        "bluestacks_home",
+        "dump_dead",
+        "dump_circuit_open",
+        "search_ui",
+        "login",
+        "black",
+    }:
+        return {"ok": False, "why": f"ui_not_player:{ui or 'empty'}", "blob": blob}
+    if len(blob.strip()) < 3:
+        return {"ok": False, "why": "no_identity", "blob": blob}
+
+    title = " ".join(
+        str(pl.get(k) or "")
+        for k in ("selected_title", "program_title", "channel_id")
+    ).upper()
+    net = str(pl.get("local_network") or pl.get("network") or "").upper()
+    calls = str(pl.get("local_calls") or pl.get("calls") or "").upper()
+    want_net = _want_local_network({"channel_id": want, "any_us_local": "LOCAL" in want})
+
+    # National news linears: chrome must name the network; local affiliate ≠ match.
+    if want in {"CNN_US", "CNN"} or want.startswith("CNN_"):
+        if "CNN" in blob and not (
+            net in {"NBC", "CBS", "ABC", "FOX"} and "CNN" not in title
+        ):
+            return {"ok": True, "why": "cnn_chrome", "blob": blob}
+        return {"ok": False, "why": "not_cnn", "blob": blob}
+    if want in {"FOX_NEWS_US", "FOX_NEWS"} or "FOX_NEWS" in want:
+        if ("FOX NEWS" in blob or "FOXNEWS" in blob or "US: FOX NEWS" in blob) and not (
+            net in {"NBC", "CBS", "ABC"} and "FOX NEWS" not in title
+        ):
+            return {"ok": True, "why": "fox_news_chrome", "blob": blob}
+        # Bare FOX affiliate / Family Feud local is not FOX News.
+        return {"ok": False, "why": "not_fox_news", "blob": blob}
+    if want in {"TNT_US", "TNT"} or want.startswith("TNT_"):
+        if "TNT" in blob and "PLUTO" not in blob:
+            return {"ok": True, "why": "tnt_chrome", "blob": blob}
+        return {"ok": False, "why": "not_tnt", "blob": blob}
+    if want.startswith("ESPN") or want.startswith("CFB"):
+        if "ESPN" in blob:
+            return {"ok": True, "why": "espn_chrome", "blob": blob}
+        return {"ok": False, "why": "not_espn", "blob": blob}
+
+    # Locals / flagships: broadcast net must match.
+    if want_net or "LOCAL" in want or want.endswith("_FLAGSHIP"):
+        need = want_net or next(
+            (n for n in ("ABC", "CBS", "NBC", "FOX") if want.startswith(n + "_") or want == n),
+            "",
+        )
+        if need and net == need:
+            return {"ok": True, "why": "local_network", "blob": blob}
+        if need and net and net != need:
+            return {"ok": False, "why": f"local_net_mismatch:{net}!={need}", "blob": blob}
+        # Title encodes network.
+        if need and need in title:
+            return {"ok": True, "why": "local_title", "blob": blob}
+        return {"ok": False, "why": "local_unproven", "blob": blob}
+
+    if "PRIME" in want or "AMAZON" in want:
+        if any(tok in blob for tok in ("PRIME", "AMAZON", "BRONCOS", "STEELERS")):
+            return {"ok": True, "why": "prime_chrome", "blob": blob}
+        return {"ok": False, "why": "not_prime", "blob": blob}
+
+    # Generic named channel: want token must appear in chrome/title.
+    token = want.replace("_US", "").replace("_", " ").strip()
+    compact = want.replace("_", "")
+    if token and token in blob:
+        return {"ok": True, "why": "title_token", "blob": blob}
+    if compact and compact in blob.replace(" ", "").replace(":", ""):
+        return {"ok": True, "why": "title_compact", "blob": blob}
+    # Explicit channel_id field on player.
+    if str(pl.get("channel_id") or "").upper() == want:
+        return {"ok": True, "why": "player_channel_id", "blob": blob}
+    return {"ok": False, "why": "identity_mismatch", "blob": blob}
+
+
+def board_channel_decision(
+    player: dict[str, Any] | None,
+    assignment: dict[str, Any],
+    *,
+    recording: bool = False,
+    dump_blocked: bool = False,
+    session_id: str | None = None,
+) -> dict[str, Any]:
+    """Board action for one assignment.
+
+    Schedule channel is the contract. Tape running / session labels do **not**
+    prove the channel — live UI identity does. Filler or wrong picture while
+    recording: hold with on_correct=false (no thrash).
+    """
+    a = dict(assignment)
+    pl = player or {}
+    a.setdefault("hold_if_on_air", True)
+    want = str(a.get("channel_id") or "").upper()
+    named_want = bool(want) and want not in {"", "ON_AIR", "ON_AIR_CONTINUE"}
+    sid = str(session_id or pl.get("session_id") or pl.get("verified_session_id") or "")
+    # Locals open via open_command / us_locals even without nav_route.
+    can_open = bool(
+        a.get("nav_route")
+        or a.get("search_query")
+        or a.get("open_command")
+        or a.get("local")
+        or a.get("any_us_local")
+        or a.get("channel_id")
+    )
+    ui = str(pl.get("ui_kind") or "").lower()
+    dump_blind = bool(dump_blocked) or ui in {"dump_dead", "dump_circuit_open"}
+    filler_sid = bool(sid) and (
+        "ON_AIR_CONTINUE" in sid.upper()
+        or "_ON_AIR_" in sid.upper()
+        or sid.upper().endswith("_ON_AIR")
+    )
+    if not pl:
+        if recording and named_want and (dump_blind or filler_sid):
+            return {
+                "on_correct_channel": False,
+                "action": "hold",
+                "touch_channel": False,
+                "hold_if_on_air": True,
+                "why": "filler_covering_named" if filler_sid else "recording_dump_blind_hold",
+            }
+        if recording and dump_blind:
+            return {
+                "on_correct_channel": False,
+                "action": "hold",
+                "touch_channel": False,
+                "hold_if_on_air": True,
+                "why": "recording_dump_blind_hold",
+            }
+        return {
+            "on_correct_channel": False,
+            "action": "retune" if (a.get("nav_route") or a.get("search_query")) else "open",
+            "touch_channel": True,
+            "hold_if_on_air": True,
+        }
+    on_correct = _on_correct_channel(pl, a, session_id=sid or None)
+    last_reason = str(pl.get("last_reason") or "").lower()
+    # Recover/open failure reasons are not proof the picture is wrong.
+    proven_wrong = any(
+        t in last_reason
+        for t in (
+            "wrong_local",
+            "local_dma",
+            "same_number:",
+        )
+    ) and "same_calls:" not in last_reason
+    if proven_wrong:
+        on_correct = False
+    ident = live_identity_matches_channel(pl, want) if named_want else {"ok": True}
+    why = None
+    if on_correct:
+        action = "hold"
+    elif recording and named_want and not ident.get("ok") and dump_blind and not proven_wrong:
+        # Know we're wrong, but dump can't guide — keep tape, no punch.
+        action = "hold"
+        why = (
+            "filler_covering_named"
+            if filler_sid
+            else "wrong_identity_dump_blind"
+        )
+    elif recording and named_want and not ident.get("ok") and not proven_wrong:
+        # Glass ≠ want and dump can see → retune toward schedule channel.
+        action = "retune" if (a.get("nav_route") or a.get("search_query") or can_open) else "open"
+        if action == "retune" and not (a.get("nav_route") or a.get("search_query")):
+            action = "open"
+        why = (
+            f"filler_wrong_identity:{ident.get('why')}"
+            if filler_sid
+            else f"wrong_identity:{ident.get('why')}"
+        )
+    elif recording and dump_blind and not proven_wrong:
+        action = "hold"
+        why = "recording_dump_blind_hold"
+    else:
+        action = "retune" if (a.get("nav_route") or a.get("search_query") or can_open) else "open"
+        # Locals without nav still "open".
+        if action == "retune" and not (a.get("nav_route") or a.get("search_query")):
+            action = "open"
+    return {
+        "on_correct_channel": on_correct,
+        "action": action,
+        "touch_channel": action in {"retune", "open"},
+        "hold_if_on_air": True,
+        "why": why,
+        "identity": ident if named_want else None,
+    }
+
+
+def _want_local_network(assignment: dict[str, Any]) -> str:
+    """ABC/CBS/… for *local/flagship* rows only — never FOX_NEWS→FOX prefix."""
+    local = assignment.get("local") if isinstance(assignment.get("local"), dict) else {}
+    net = str(local.get("network") or "").upper()
+    if net:
+        return net
+    tags = assignment.get("dataset_tags") if isinstance(assignment.get("dataset_tags"), dict) else {}
+    tag_net = str(tags.get("network") or "").upper()
+    if tag_net:
+        return tag_net
+    want = str(assignment.get("channel_id") or "").upper()
+    # Only explicit local/flagship ids — not FOX_NEWS_US / CNN_US / etc.
+    if "LOCAL" in want or want.endswith("_FLAGSHIP") or bool(assignment.get("any_us_local")):
+        for n in ("ABC", "CBS", "NBC", "FOX"):
+            if want.startswith(n + "_") or want.startswith(n + "LOCAL"):
+                return n
+            if want == n:
+                return n
+    return ""
+
+
+def _on_correct_channel(
+    player: dict[str, Any],
+    assignment: dict[str, Any],
+    *,
+    session_id: str | None = None,
+) -> bool:
+    """Hold check: board channel vs **live UI identity**.
+
+    Session_id labels and verified stamps never certify a named want alone.
+    Glass chrome/network/title must match. Unknown identity → not correct.
+    """
+    want = str(assignment.get("channel_id") or "").upper()
+    named_want = bool(want) and want not in {"", "ON_AIR", "ON_AIR_CONTINUE"}
+    if not named_want:
         return True
-    return False
+    sid = str(
+        session_id
+        or player.get("session_id")
+        or player.get("verified_session_id")
+        or ""
+    )
+    # Filler session label is never "on correct" for a named board want.
+    if sid and (
+        "ON_AIR_CONTINUE" in sid.upper()
+        or "_ON_AIR_" in sid.upper()
+        or sid.upper().endswith("_ON_AIR")
+    ):
+        return False
+    # Glass / UI chrome is the only positive proof.
+    return bool(live_identity_matches_channel(player, want).get("ok"))
 
 
 def build_recording_schedule(
@@ -1409,6 +1935,16 @@ def build_recording_schedule(
     local = _now_et()
     live_booking = active_booking_at(local, root=root, bookings=bookings)
 
+    block = active_regimented_block(local)
+    plan_assignments = [dict(a) for a in (plan.get("assignments") or [])]
+    chunks = list(plan.get("regimented_chunks_48h") or [])
+    if not chunks:
+        chunks = regimented_chunks_ahead(
+            local, hours=48, max_streams=max(len(plan_assignments), 2) or 2
+        )
+    chunks = _overlay_bookings_on_chunks(chunks, bookings)
+    now_chunk = _now_chunk(chunks, now=local)
+
     if override:
         assignments = [dict(a) for a in (override.get("assignments") or [])]
         source = "agent_override"
@@ -1416,29 +1952,130 @@ def build_recording_schedule(
         assignments = _assignments_from_booking(live_booking, root=root)
         source = "booking"
     else:
-        assignments = [dict(a) for a in (plan.get("assignments") or [])]
-        source = "capture_plan"
+        # Timeline now-slot feeds seats; plan snapshot is fallback metadata only.
+        from_chunk = (
+            _assignments_from_now_chunk(
+                now_chunk, root=root, plan_assignments=plan_assignments
+            )
+            if now_chunk
+            else []
+        )
+        if from_chunk:
+            assignments = from_chunk
+            source = "now_chunk"
+        else:
+            assignments = plan_assignments
+            source = "capture_plan"
 
-    block = active_regimented_block(local)
-    chunks = list(plan.get("regimented_chunks_48h") or [])
-    if not chunks:
-        chunks = regimented_chunks_ahead(local, hours=48, max_streams=max(len(assignments), 2))
-    chunks = _overlay_bookings_on_chunks(chunks, bookings)
+    # #region agent log
+    try:
+        _dbg = Path(r"c:\Users\faceo\Projects\ohush\.cursor\debug-d3edd5.log")
+        with _dbg.open("a", encoding="utf-8") as _fh:
+            _fh.write(
+                json.dumps(
+                    {
+                        "sessionId": "d3edd5",
+                        "runId": "thin-path",
+                        "hypothesisId": "A",
+                        "location": "recording_schedule.py:build_recording_schedule",
+                        "message": "want_source_decided",
+                        "data": {
+                            "source": source,
+                            "override_active": bool(override),
+                            "booking_active": bool(live_booking),
+                            "chunks_source": str(plan.get("chunks_source") or ""),
+                            "now_channels": list((now_chunk or {}).get("channels") or []),
+                            "assignment_channels": [
+                                str(a.get("channel_id") or "") for a in assignments
+                            ],
+                            "regimented_block_id": (block or {}).get("id"),
+                            "regimented_block_channels": list(
+                                (block or {}).get("channels") or []
+                            ),
+                        },
+                        "timestamp": int(_now_utc().timestamp() * 1000),
+                    },
+                    default=str,
+                )
+                + "\n"
+            )
+    except Exception:
+        pass
+    # #endregion
 
     players = _player_rows(root)
     by_iid = {p["instance_id"]: p for p in players}
+    from .touch_channel import evaluate_player_status, stamp_job_touch_fields
+
     for a in assignments:
         iid = str(a.get("instance_id") or "")
         pl = by_iid.get(iid) or {}
         a["player_label"] = _display_player(iid, root=root)
         a["player_state"] = pl or None
         # Keep heartbeat under player_state; avoid clobbering player index int.
-        a["on_correct_channel"] = _on_correct_channel(pl, a) if pl else False
-        a["action"] = (
-            "hold"
-            if a["on_correct_channel"]
-            else ("retune" if a.get("nav_route") or a.get("search_query") else "open")
+        a.setdefault("hold_if_on_air", True)
+        try:
+            from .locks import get_lock
+
+            lock = get_lock("streamers", iid, root=root) if iid else None
+        except Exception:
+            lock = None
+        # Root: live take owns the board. Soft OCR / ticker noise must not flip
+        # action=retune → desk fix_channel → guide. Missing player = hold.
+        sid = str((lock or {}).get("session_id") or "")
+        recording = bool(sid) and not sid.startswith("starting_")
+        if isinstance(pl, dict) and sid:
+            pl = {**pl, "session_id": sid}
+        dump_blocked = False
+        try:
+            from .ui_dump import guide_blocked_by_dump
+
+            dump_blocked = bool(
+                guide_blocked_by_dump(str(iid), root=root).get("blocked")
+            )
+        except Exception:
+            dump_blocked = False
+        decided = board_channel_decision(
+            pl,
+            a,
+            recording=recording,
+            dump_blocked=dump_blocked,
+            session_id=sid or None,
         )
+        a["on_correct_channel"] = decided["on_correct_channel"]
+        a["action"] = decided["action"]
+        a["touch_channel"] = decided["touch_channel"]
+        if decided.get("why"):
+            a["decision_why"] = decided.get("why")
+        # Active booking and not yet taping → must be allowed to open/search.
+        if (
+            source == "booking"
+            and not recording
+            and (a.get("nav_route") or a.get("search_query"))
+        ):
+            a["action"] = "retune" if (a.get("nav_route") or a.get("search_query")) else "open"
+            a["touch_channel"] = True
+            a["on_correct_channel"] = False
+        if live_booking and not a.get("booking_id"):
+            a["booking_id"] = live_booking.get("id")
+        stamped = stamp_job_touch_fields(
+            a,
+            hold_if_on_air=bool(a.get("hold_if_on_air", True)),
+            touch_channel=a.get("touch_channel"),
+            action=str(a.get("action") or "hold"),
+        )
+        a["hold_if_on_air"] = stamped["hold_if_on_air"]
+        a["touch_channel"] = stamped["touch_channel"]
+        status = evaluate_player_status(
+            assignment=a,
+            lock=lock,
+            health={"ok": pl.get("ok") is not False, "reason": pl.get("last_reason")},
+            heartbeat_reason=str(pl.get("last_reason") or ""),
+            schedule_action=str(a.get("action") or ""),
+        )
+        a["player_status"] = status.get("status")
+        a["player_status_why"] = status.get("why")
+        a["hands_off"] = bool(status.get("hands_off"))
 
     sched = schedule_window(root=root)
     timeline = enrich_timeline_display(_collapse_timeline(chunks, now=local))
@@ -1466,12 +2103,33 @@ def build_recording_schedule(
         "roi_ladder": list(ROI_LADDER),
         "roi_band_labels": dict(ROI_BAND_LABELS),
         "data_target_minutes": dict(DATA_TARGET_MINUTES),
+        "research": _research_badge(root),
         "record_priority": record_priority_queue(root, now=local, include_listings=True, limit=20),
+        # GPT Checkpoint A timeline owns want via now_chunk. Hardcoded
+        # REGIMENTED_BLOCKS stay as display context only — never seat want.
         "regimented_block": block,
+        "regimented_block_drives_want": False,
+        "want_doctrine": (
+            "gpt_now_chunk"
+            if source == "now_chunk"
+            else ("agent_override" if source == "agent_override" else source)
+        ),
         "chunk_minutes": plan.get("chunk_minutes")
         or (block or {}).get("chunk_minutes")
         or 20,
         "daypart": plan.get("daypart"),
+        "now_chunk": (
+            {
+                "block_id": (now_chunk or {}).get("block_id"),
+                "start_et": (now_chunk or {}).get("start_et"),
+                "end_et": (now_chunk or {}).get("end_et"),
+                "channels": list((now_chunk or {}).get("channels") or []),
+                "why": (now_chunk or {}).get("why"),
+                "booked": bool((now_chunk or {}).get("booked")),
+            }
+            if now_chunk
+            else None
+        ),
         "record_window": {
             "mode": sched.get("mode"),
             "do_record": sched.get("do_record"),
@@ -1502,6 +2160,12 @@ def build_recording_schedule(
         },
         "policy": {
             "hold_if_on_correct": True,
+            "hold_first": True,
+            "player_status": (
+                "green = correct + recording + healthy → hands off; "
+                "not green → triage: fix_fullscreen | fix_channel | fix_picture | "
+                "start_record | wait_observe"
+            ),
             "agent_overwrite": (
                 f"Write {OVERRIDE_NAME} or run "
                 "`python -m tools.windows_lab recording_schedule set-override …`"
@@ -1510,21 +2174,32 @@ def build_recording_schedule(
                 "`python -m tools.windows_lab recording_schedule clear-override`"
             ),
             "desk": (
-                "Orchestrator publishes this board each tick and materializes "
-                "jobs from effective assignments; skips retune when on_correct_channel."
+                "Minute orchestrator: green/hold → no open/launch/heal; "
+                "only touch when status is red or schedule action is retune/open."
             ),
         },
     }
     return board
 
 
+def _research_badge(root: Path | None = None) -> dict[str, Any]:
+    try:
+        from .schedule_research import research_board_badge
+
+        return research_board_badge(root)
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "label": f"Research: error ({exc})"}
+
+
 def _render_md(board: dict[str, Any]) -> str:
+    research = board.get("research") or {}
     lines = [
         "# Recording schedule",
         "",
         f"Updated: `{board.get('built_utc')}` · local ET `{board.get('local_et')}`",
         f"Source: **{board.get('source')}**"
         + (" (agent override)" if board.get("override_active") else ""),
+        f"{research.get('label') or 'Research: none'}",
         "",
         f"Monitor: {board.get('urls', {}).get('local')} · {board.get('urls', {}).get('public')}",
         "",

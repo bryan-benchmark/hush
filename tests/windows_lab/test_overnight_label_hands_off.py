@@ -122,10 +122,8 @@ def test_overnight_skips_dual_fleet_that_force_releases_label_lock(
     monkeypatch.setattr(desk, "_DeskHeartbeat", lambda *a, **k: type("H", (), {"start": lambda self: None, "stop": lambda self: None})())
 
     out = desk.tick(root=data_root, max_streams=2, run_schedule=False)
-    dual = [s for s in out.get("steps") or [] if s.get("step") == "ensure_dual_fleet"]
-    assert dual, out.get("steps")
-    assert dual[0].get("skipped") is True
-    assert dual[0].get("reason") == "overnight_label_window"
     assert calls == []
+    assert not any(s.get("step") == "ensure_dual_fleet" for s in out.get("steps") or [])
     seat = [s for s in out.get("steps") or [] if s.get("step") == "seat_agent"]
     assert seat and seat[0].get("skipped") is True
+    assert seat[0].get("reason") == "want_record_false"

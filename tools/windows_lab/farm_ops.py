@@ -598,8 +598,21 @@ def ensure_overnight_label_running(
         return out
     out["active"] = True
     try:
+        from .farm_archive import iter_takes, prepare_take
         from .farm_label_lock import status as label_lock_status
         from .farm_loop import spawn_verdict_worker
+        from .farm_worker import _take_prepared
+
+        # New imports land as audio-only takes. Without a manifest the overnight
+        # drain never sees them (last night: Nov 22–27 tapes sat unlabeled).
+        prepared_n = 0
+        for take in iter_takes(root):
+            if _take_prepared(take):
+                continue
+            row = prepare_take(take, delete_video=False, purge_stills=False)
+            if row.get("ok"):
+                prepared_n += 1
+        out["prepared_n"] = prepared_n
 
         lock_st = label_lock_status(root) or {}
         if (

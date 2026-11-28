@@ -1,16 +1,14 @@
-"""Desk cron — open-model + subroutines orchestrate the Streamers farm.
+"""Desk cron. One job: put each player on its assigned channel and record.
 
-Runs on Task Scheduler (no Cursor). Each tick:
+Each tick:
 
-1. Acquire **single-flight desk lock** (never stack ticks / crash the box)
-2. Preflight resource gates (RAM / disk / HD-Player count / CPU)
-3. ``windows layout`` (machine pref ``left_stack``) — left column, Cursor keeps right
-4. Publish board → materialize jobs
-5. **Board first:** seat_agent open+tape for each enabled player (named want, no CONTINUE filler)
-6. Chores after seats: unique (board-channel only), heartbeat probe, todos
-7. Write ``DESK.md`` board + ``desk_orchestrator.jsonl``
+1. One lock, so two ticks never touch the players at once
+2. 02:00–06:00 ET: do not open channels (label window)
+3. Read the published assignment
+4. For each seat: if it is already recording that channel, leave it; otherwise open it and start the tape
+5. Write ``DESK.md``
 
-Guide catalog walks only in the 02:00–06:00 ET label window (weekly).
+Nothing else runs on the minute tick.
 
 Safety rails (checks & balances):
 - One desk tick at a time (PID lock + heartbeat; stale lock reclaim)
@@ -247,7 +245,14 @@ def write_tick_checklist(out: dict[str, Any], *, root: Path | None = None) -> di
             "retune_to_schedule_failed",
             "skipped",
         }
-        if action in {"hold", "retuned", "retuned_to_schedule", "recovered", "tape_started"}:
+        if action in {
+            "hold",
+            "retuned",
+            "retuned_to_schedule",
+            "recovered",
+            "tape_started",
+            "recording",
+        }:
             ok_seat = True
         if on_correct is False or started_ok is False:
             ok_seat = False
@@ -392,6 +397,22 @@ def _other_desk_pythons() -> tuple[int, list[int]]:
     return len(pids), pids
 
 
+def _ancestor_pids(pid: int) -> set[int]:
+    """Parent PIDs of ``pid``. Never taskkill these — /T used to take the tick with them."""
+    out: set[int] = set()
+    try:
+        import psutil
+
+        proc = psutil.Process(int(pid))
+        parent = proc.parent()
+        while parent is not None and parent.pid not in out:
+            out.add(int(parent.pid))
+            parent = parent.parent()
+    except Exception:
+        return out
+    return out
+
+
 def kill_other_desk_ticks(
     *, keep_pid: int | None = None, why: str = "single_flight"
 ) -> dict[str, Any]:
@@ -402,6 +423,11 @@ def kill_other_desk_ticks(
     (``lease_held`` / ``dump_sick_hold``) while seats sit in guide.
     """
     keep = int(keep_pid or os.getpid())
+    # /T kills the whole tree. A desk python whose parent is also a matching
+    # interpreter (venv launcher, overlapping tick) takes this process with it,
+    # so the lock is written and the tick dies before the heartbeat.
+    ancestors = _ancestor_pids(keep)
+    keep_ids = {keep, *ancestors}
     killed: list[dict[str, Any]] = []
     try:
         import psutil
@@ -410,7 +436,7 @@ def kill_other_desk_ticks(
             try:
                 info = proc.info
                 pid = int(info.get("pid") or 0)
-                if pid in {0, keep}:
+                if pid in keep_ids or pid <= 0:
                     continue
                 name = (info.get("name") or "").lower()
                 if name not in {"python.exe", "pythonw.exe", "python", "pythonw"}:
@@ -420,7 +446,7 @@ def kill_other_desk_ticks(
                 try:
                     if os.name == "nt":
                         subprocess.run(
-                            ["taskkill", "/PID", str(pid), "/F", "/T"],
+                            ["taskkill", "/PID", str(pid), "/F"],
                             capture_output=True,
                             text=True,
                             timeout=15,
@@ -533,7 +559,7 @@ def acquire_desk_lock(root: Path | None = None) -> tuple[bool, dict[str, Any]]:
         try:
             if os.name == "nt":
                 subprocess.run(
-                    ["taskkill", "/PID", str(pid), "/F", "/T"],
+                    ["taskkill", "/PID", str(pid), "/F"],
                     capture_output=True,
                     text=True,
                     timeout=15,
@@ -861,6 +887,24 @@ def _emit_desk_receipt(
         pass
 
 
+def _picture_freeze_why(why: str) -> bool:
+    """A still picture. This must not stop a live tape."""
+    w = str(why or "").strip().lower()
+    if w.startswith("schedule_"):
+        return False
+    if w.startswith("escalate:"):
+        w = w.split(":", 1)[1]
+    return w.startswith(
+        (
+            "picture_frozen",
+            "freeze_flap",
+            "low_motion",
+            "frames_frozen",
+            "blank_frozen",
+        )
+    ) or w in {"picture_frozen", "picture_sick", "freeze"}
+
+
 def restart_frozen_take(
     instance_id: str,
     *,
@@ -876,7 +920,8 @@ def restart_frozen_take(
       0. Storm/cooldown gate — refuse if recover cap hit
       1a. Schedule retune: soft-unlock only (keep capture PIDs) → open → stop
            only after open_ok; open fail restores the prior lock (no dark gap)
-      1b. Freeze recover: stop + release first (ADB recover needs unlocked box)
+      1b. Picture freeze while a tape is live: leave the capture running.
+           A still guide is not a reason to kill the recorder.
       2. Force picture recover (hard after 2nd; skipped on clean schedule)
       3. Open scheduled shortcut when we have a real channel id
       4. Confirm pixels moving AND not off-air slate
@@ -904,7 +949,8 @@ def restart_frozen_take(
         from .ui_dump import guide_blocked_by_dump
 
         dump_gate = guide_blocked_by_dump(instance_id, root=root)
-        if dump_gate.get("blocked"):
+        prior = get_lock("streamers", instance_id, root)
+        if dump_gate.get("blocked") and prior:
             steps.append(
                 {
                     "step": "dump_sick_hold",
@@ -930,6 +976,15 @@ def restart_frozen_take(
                 "steps": steps,
                 "channel_id": channel_id,
             }
+        if dump_gate.get("blocked"):
+            steps.append(
+                {
+                    "step": "dump_sick_no_tape",
+                    "ok": True,
+                    "why": dump_gate.get("why"),
+                    "detail": "no tape — open the assigned channel",
+                }
+            )
     except Exception as exc:  # noqa: BLE001
         steps.append({"step": "dump_sick_check", "ok": False, "error": str(exc)})
     try:
@@ -960,20 +1015,14 @@ def restart_frozen_take(
         from .desk_freeze import recover_allowed
 
         gate = recover_allowed(instance_id, root=root)
-        # Schedule may bypass storm / motion-proof cooldowns from picture
-        # recover. Failed schedule opens arm schedule_open_cooldown — honor it.
+        # Storm still refuses. Motion-proof and recover cooldowns are for a
+        # frozen picture. They must not refuse the assigned channel while the
+        # player is in the guide with no tape.
         gate_why = str(gate.get("why") or "")
-        bypass_ok = bool(
-            schedule_contract
-            and not gate.get("allowed")
-            and not gate_why.startswith("schedule_open_cooldown")
-            and (
-                gate_why.startswith("storm_hold")
-                or gate_why.startswith("awaiting_motion_proof")
-                or gate_why.startswith("recover_cooldown")
-            )
-        )
-        if not gate.get("allowed") and not bypass_ok:
+        storm = gate_why.startswith("storm_hold") or gate_why == "storm_yield_frozen"
+        if (schedule_contract and storm) or (
+            not schedule_contract and not gate.get("allowed")
+        ):
             steps.append({"step": "recover_gate", "ok": False, "reason": gate.get("why")})
             try:
                 from .pipeline_lease import release_lease
@@ -990,7 +1039,7 @@ def restart_frozen_take(
                 "steps": steps,
                 "channel_id": channel_id,
             }
-        if gate.get("storm_yield"):
+        if gate.get("storm_yield") and not schedule_contract:
             try:
                 from .desk_freeze import mark_storm_yield_used
 
@@ -1002,7 +1051,7 @@ def restart_frozen_take(
                 "step": "recover_gate",
                 "ok": True,
                 "recover_count": gate.get("recover_count"),
-                "bypassed": bypass_ok,
+                "reason": "schedule_open" if schedule_contract else gate.get("why"),
                 "storm_yield": bool(gate.get("storm_yield")),
                 "gate_why": gate.get("why"),
             }
@@ -1042,54 +1091,43 @@ def restart_frozen_take(
             )
             stopped = {"ok": False, "error": str(exc)}
     elif lock:
-        # Freeze path: stop-first so picture recover can touch the box.
-        try:
-            from .farm_ops import stop_job_capture
-
-            stopped = stop_job_capture(
-                {
-                    "session_id": session_id_before,
-                    "instance_id": instance_id,
-                    # Never pass holder for starting_ — stop_job_capture finds child.
-                    "pid": None
-                    if session_id_before.startswith("starting_")
-                    else holder,
-                },
-                root=root,
-                reason=f"restart_frozen_take:{why}",
-            )
-        except Exception as exc:  # noqa: BLE001
-            stopped = {"ok": False, "error": str(exc)}
-            try:
-                from .locks import release
-
-                release("streamers", instance_id, root=root)
-            except Exception:
-                pass
+        # A live tape stays up. A still picture, a missed channel, or a bad
+        # open is not a reason to kill the capture.
+        keep_reason = (
+            "freeze_keeps_tape" if _picture_freeze_why(why) else "keep_tape"
+        )
+        stopped = {
+            "ok": True,
+            "skipped": True,
+            "reason": keep_reason,
+            "session_id": session_id_before or None,
+        }
         steps.append(
             {
                 "step": "stop_capture",
-                **{k: stopped.get(k) for k in ("ok", "killed_pids", "error", "reason")},
+                "ok": True,
+                "skipped": True,
+                "reason": keep_reason,
+                "session_id": session_id_before or None,
             }
         )
-        # Ensure lock is gone before open — live_capture_lock makes nav/open no-op.
         try:
-            from .locks import get_lock as _gl, release as _rel
+            from .pipeline_lease import release_lease
 
-            still = _gl("streamers", instance_id, root)
-            if still:
-                _rel("streamers", instance_id, root=root)
-                steps.append(
-                    {
-                        "step": "force_release_before_open",
-                        "ok": True,
-                        "was": still.get("session_id"),
-                    }
-                )
-        except Exception as exc:  # noqa: BLE001
-            steps.append(
-                {"step": "force_release_before_open", "ok": False, "error": str(exc)}
-            )
+            release_lease(instance_id, root=root, owner=lease_owner)
+        except Exception:
+            pass
+        return {
+            "ok": True,
+            "skipped": True,
+            "why": why,
+            "reason": keep_reason,
+            "stopped": stopped,
+            "started": None,
+            "session_id_before": session_id_before or None,
+            "channel_id": channel_id,
+            "steps": steps,
+        }
     else:
         steps.append(
             {
@@ -1162,112 +1200,10 @@ def restart_frozen_take(
     opened: dict[str, Any] | None = None
     cid = str(channel_id or "").strip()
     if cid and cid.upper() not in {"ON_AIR_CONTINUE", "ON_AIR", ""}:
-        open_timeout_s = float(os.environ.get("OHUSH_OPEN_TIMEOUT_S") or 120)
-
-        def _renew_pipeline_lease() -> None:
-            try:
-                from .pipeline_lease import renew_lease
-
-                renew_lease(
-                    instance_id,
-                    root=root,
-                    owner=lease_owner,
-                    purpose=why,
-                    ttl_s=max(180.0, open_timeout_s + 60.0),
-                )
-            except Exception:
-                pass
-
-        def _open_bounded(fn, *a, **k):
-            """Hard-bound open: return on timeout without waiting on the thread.
-
-            ``with ThreadPoolExecutor`` calls shutdown(wait=True) on exit, which
-            re-hangs the desk on a stuck ADB open. Keep a daemon pool instead.
-            """
-            import concurrent.futures
-
-            _renew_pipeline_lease()
-            pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
-            fut = pool.submit(fn, *a, **k)
-            try:
-                return fut.result(timeout=open_timeout_s)
-            except concurrent.futures.TimeoutError:
-                try:
-                    pool.shutdown(wait=False, cancel_futures=True)
-                except TypeError:
-                    pool.shutdown(wait=False)
-                except Exception:
-                    pass
-                return {
-                    "ok": False,
-                    "error": f"open_timeout:{int(open_timeout_s)}s",
-                }
-            except Exception as exc:  # noqa: BLE001
-                try:
-                    pool.shutdown(wait=False, cancel_futures=True)
-                except Exception:
-                    pass
-                return {"ok": False, "error": f"open:{exc}"}
-            else:
-                _renew_pipeline_lease()
-                try:
-                    pool.shutdown(wait=False, cancel_futures=True)
-                except TypeError:
-                    pool.shutdown(wait=False)
-                except Exception:
-                    pass
-
-        # Locals/flagships: skip open_shortcut — it hung on missing synthetic
-        # ids before market fallback ever ran (KABC miss starved NY/Chicago).
-        cid_u = cid.upper()
         try:
-            from .touch_channel import load_assignment_for_instance
-            from .us_locals import open_local, open_local_for_shortcut
-            from .streamers_open import open_shortcut
+            from .schedule_walk import open_assigned
 
-            asg = load_assignment_for_instance(instance_id, root=root) or {}
-            local = asg.get("local") if isinstance(asg.get("local"), dict) else {}
-            is_local_cid = (
-                "LOCAL" in cid_u
-                or cid_u.endswith("_FLAGSHIP")
-                or bool(local)
-                or bool(asg.get("any_us_local"))
-            )
-            if is_local_cid:
-                shortcut_id = str(
-                    asg.get("shortcut_id") or local.get("shortcut_id") or cid
-                )
-                preferred = list(asg.get("preferred_markets") or [])
-                if local.get("market"):
-                    preferred = [str(local["market"])] + [
-                        m for m in preferred if m != local.get("market")
-                    ]
-                opened = _open_bounded(
-                    open_local_for_shortcut,
-                    shortcut_id,
-                    instance_id=instance_id,
-                    root=root,
-                    preferred_markets=preferred,
-                )
-                if not (opened or {}).get("ok"):
-                    net = str(local.get("network") or "")
-                    if not net:
-                        for n in ("ABC", "CBS", "NBC", "FOX"):
-                            if n in cid_u:
-                                net = n
-                                break
-                    if net:
-                        opened = _open_bounded(
-                            open_local,
-                            net,
-                            market=None,
-                            instance_id=instance_id,
-                            root=root,
-                        )
-            else:
-                opened = _open_bounded(
-                    open_shortcut, cid, instance_id=instance_id, root=root
-                )
+            opened = open_assigned(instance_id, cid, root=root)
         except Exception as exc:  # noqa: BLE001
             opened = {"ok": False, "error": f"open:{exc}"}
         steps.append(
@@ -1546,28 +1482,42 @@ def restart_frozen_take(
                 "channel_id": cid,
                 "steps": steps,
             }
+        restored = False
         try:
-            from .farm_ops import stop_job_capture
+            from .locks import acquire as _acq
 
-            stopped = stop_job_capture(
-                {
-                    "session_id": session_id_before,
-                    "instance_id": instance_id,
-                    "pid": None
-                    if session_id_before.startswith("starting_")
-                    else holder,
-                },
+            ok_acq, _row = _acq(
+                "streamers",
+                instance_id,
+                session_id=session_id_before,
+                job_id=job_id_before,
+                holder_pid=int(holder) if holder else None,
                 root=root,
-                reason=f"restart_frozen_take:{why}:after_open_ok",
             )
+            restored = bool(ok_acq)
         except Exception as exc:  # noqa: BLE001
-            stopped = {"ok": False, "error": str(exc)}
+            steps.append(
+                {
+                    "step": "restore_lock_after_open",
+                    "ok": False,
+                    "error": str(exc),
+                }
+            )
+        stopped = {
+            "ok": True,
+            "skipped": True,
+            "reason": "keep_tape_after_open",
+            "session_id": session_id_before or None,
+        }
         soft_unlock = False
         steps.append(
             {
                 "step": "stop_capture",
-                **{k: stopped.get(k) for k in ("ok", "killed_pids", "error", "reason")},
-                "after_open_ok": True,
+                "ok": True,
+                "skipped": True,
+                "reason": "keep_tape_after_open",
+                "restored": restored,
+                "session_id": session_id_before or None,
             }
         )
 
@@ -2145,11 +2095,19 @@ def instance_tick(
             if not restarted.get("skipped"):
                 _spend_restart()
             steps.append({"step": "restart_frozen_take", **restarted})
+            kept = str(restarted.get("reason") or "") in {
+                "freeze_keeps_tape",
+                "keep_tape",
+            }
             log_decision(
                 "restart_frozen_take",
                 instance_id=instance_id,
                 ok=bool(restarted.get("ok")),
-                detail=str(freeze.get("stuck_reason") or "picture_frozen"),
+                detail=(
+                    "freeze_keeps_tape"
+                    if kept
+                    else str(freeze.get("stuck_reason") or "picture_frozen")
+                ),
                 extra=restarted,
                 root=root,
             )
@@ -2162,12 +2120,16 @@ def instance_tick(
                 "player_status": player_status,
                 "triage_need": "fix_picture",
                 "triage": None,
-                "started": restarted.get("started"),
+                "started": None if kept else restarted.get("started"),
                 "steps": steps,
                 "action": (
-                    "restarted_frozen_take"
-                    if restarted.get("ok")
-                    else "restart_frozen_take_failed"
+                    "freeze_keeps_tape"
+                    if kept
+                    else (
+                        "restarted_frozen_take"
+                        if restarted.get("ok")
+                        else "restart_frozen_take_failed"
+                    )
                 ),
                 "recover_budget_left": recover_budget[0],
             }
@@ -2865,6 +2827,18 @@ def tick(
             }
         )
 
+    # Parent sections come and go. Re-read the left rail once a day, and only
+    # while the tape is already off (2–6am). A 4-hour read would pull a player
+    # off the show.
+    if record_policy.get("label_window") and not want_record:
+        try:
+            from .guide_catalog import kick_parent_refresh
+
+            parent_refresh = kick_parent_refresh(root)
+            out["steps"].append({"step": "parent_refresh", **parent_refresh})
+        except Exception as exc:  # noqa: BLE001
+            out["steps"].append({"step": "parent_refresh", "ok": False, "error": str(exc)})
+
     # Emergency stop file — do not ADB / re-enable tasks / thrash Cursor terminals.
     try:
         from .ohush_tasks import desk_cron_held
@@ -3029,6 +3003,19 @@ def tick(
             }
         )
 
+    # Flush before any cull. A tick that dies inside taskkill must still show up.
+    print(
+        json.dumps(
+            {
+                "event": "desk_lock_acquired",
+                "pid": os.getpid(),
+                "utc": _now(),
+                "reclaim_why": lock_info.get("reclaim_why"),
+            }
+        ),
+        flush=True,
+    )
+
     # Winner of the lock owns the farm — cull any overlapping desk ticks so
     # post-reboot / double-schedule cannot leave seats in guide under lease_held.
     culled = kill_other_desk_ticks(keep_pid=os.getpid(), why="lock_holder_cull")
@@ -3063,14 +3050,14 @@ def tick(
                     }
                 )
             else:
-                out["ok"] = True
-                out["skipped"] = True
-                out["reason"] = "preflight_blocked"
-                out["board"] = str(
-                    _write_board(out, sched, max_streams, want_record, note="PREFLIGHT BLOCKED")
+                out["steps"].append(
+                    {
+                        "step": "preflight_noted",
+                        "ok": True,
+                        "blockers": gates.get("blockers"),
+                        "detail": "preflight did not stop the seat open",
+                    }
                 )
-                _append(out, root)
-                return out
 
         # Overnight label FIRST — before dual-fleet / layout / ADB thrash.
         # A hung seat_agent path used to burn 02–06 with zero verdict spawn.
@@ -3097,1166 +3084,131 @@ def tick(
                     }
                 )
 
-        # Parked clones BlueStacks relaunches must not sit black outside heartbeat.
-        try:
-            from .instances import stop_disabled_instances
-
-            stopped = stop_disabled_instances(root, hard=True)
-            if stopped.get("stopped"):
-                out["steps"].append(
-                    {
-                        "step": "stop_disabled",
-                        "ok": bool(stopped.get("ok")),
-                        "stopped": [
-                            s.get("instance_id") or s.get("engine")
-                            for s in (stopped.get("stopped") or [])
-                        ],
-                    }
-                )
-        except Exception as exc:  # noqa: BLE001
-            out["steps"].append({"step": "stop_disabled", "ok": False, "error": str(exc)})
-
-        # Dual fleet is the desk's job when RAM allows — do not wait for a human
-        # to run multi-instance ensure-dual while max_streams>=2.
-        # Overnight label window: NEVER ensure_dual_fleet. It force-releases
-        # farm_label_lock (kills the overnight worker single-flight) and boots
-        # HD-Players that overnight_release then stops — labeler looked "down"
-        # for ~9.5 of every 10 minutes last night.
-        overnight_label_active = (
-            str((sched or {}).get("mode") or "").startswith("overnight")
-            and not want_record
-            and bool((sched or {}).get("do_label"))
-        )
-        try:
-            mem_now = (gates.get("memory") or {}) if isinstance(gates, dict) else {}
-            want_dual = int(max_streams) >= 2 and (
-                bool(mem_now.get("allow_second_instance"))
-                or bool((gates.get("allow_record")))
-            )
-            if overnight_label_active:
-                out["steps"].append(
-                    {
-                        "step": "ensure_dual_fleet",
-                        "ok": True,
-                        "skipped": True,
-                        "reason": "overnight_label_window",
-                        "detail": "keep verdict lock + RAM for labeling; no HD-Player boot",
-                    }
-                )
-            elif want_dual and not survival_only:
-                from .multi_instance import ensure_dual_fleet
-                from .farm_resources import memory_snapshot as _mem_snap
-
-                # Re-check live RAM — preflight snapshot can be stale mid-tick.
-                live_mem = _mem_snap()
-                if bool(live_mem.get("allow_second_instance")):
-                    # Per-seat launch inside ensure_dual_fleet: a live lock on
-                    # P0 must NOT block booting a dead P1 (any_live gate did).
-                    dual = ensure_dual_fleet(
-                        root=root,
-                        launch=True,
-                        force=False,
-                    )
-                    really_launched = [
-                        x.get("id")
-                        for x in (dual.get("launched") or [])
-                        if isinstance(x, dict)
-                        and not (x.get("launch") or {}).get("skipped")
-                        and not x.get("already_up")
-                    ]
-                    out["steps"].append(
-                        {
-                            "step": "ensure_dual_fleet",
-                            "ok": bool(dual.get("ok")),
-                            "enabled": dual.get("enabled"),
-                            "launch": True,
-                            "launched": really_launched,
-                            "skipped_up": [
-                                x.get("id")
-                                for x in (dual.get("launched") or [])
-                                if isinstance(x, dict)
-                                and (
-                                    (x.get("launch") or {}).get("skipped")
-                                    or x.get("already_up")
-                                )
-                            ],
-                            "notes": dual.get("notes"),
-                            "errors": dual.get("errors"),
-                            "memory": dual.get("memory"),
-                        }
-                    )
-                    _emit_desk_receipt(
-                        "ensure_dual_fleet",
-                        ok=bool(dual.get("ok")),
-                        detail=",".join(dual.get("enabled") or []),
-                        extra={
-                            "launched": really_launched,
-                            "launch": True,
-                            "errors": dual.get("errors"),
-                            "notes": dual.get("notes"),
-                        },
-                        root=root,
-                    )
-                else:
-                    out["steps"].append(
-                        {
-                            "step": "ensure_dual_fleet",
-                            "ok": False,
-                            "skipped": True,
-                            "reason": "ram_gate",
-                            "avail_gb": live_mem.get("avail_gb"),
-                        }
-                    )
-        except Exception as exc:  # noqa: BLE001
-            out["steps"].append(
-                {"step": "ensure_dual_fleet", "ok": False, "error": str(exc)}
-            )
-
-        # Always tile HD-Players so windows never stack / steal clicks from each other.
-        # Qt sometimes ignores live MoveWindow — conf is patched every tick; relaunch
-        # stuck/overlapping windows at most once per 30 minutes — NEVER while any
-        # capture is live or schedule wants record (relaunch yanked P1 off FS).
-        try:
-            from .adb_gate import any_streamers_capture_live
-            from .window_layout import layout_windows
-
-            lay = layout_windows(mode=None, relaunch_stuck=False, root=root)
-            need_relaunch = bool(lay.get("overlapping") or lay.get("stuck"))
-            relaunched_now = False
-            skipped_relaunch_reason = None
-            capture_busy = bool(want_record) or any_streamers_capture_live(root)
-            if need_relaunch and capture_busy:
-                skipped_relaunch_reason = "capture_busy_no_relaunch"
-                need_relaunch = False
-            if need_relaunch:
-                marker = root / "indexes" / "windows_layout_relaunch.json"
-                last_u = 0.0
-                try:
-                    last_u = float(
-                        json.loads(marker.read_text(encoding="utf-8")).get("unix") or 0
-                    )
-                except Exception:
-                    last_u = 0.0
-                if time.time() - last_u >= 1800:
-                    lay = layout_windows(mode=None, relaunch_stuck=True, root=root)
-                    relaunched_now = True
-                    marker.write_text(
-                        json.dumps({"unix": time.time(), "utc": _now()}, indent=2),
-                        encoding="utf-8",
-                    )
-            step_row = {
-                "step": "windows_layout",
-                "ok": bool(lay.get("ok")),
-                "effective_mode": lay.get("effective_mode"),
-                "overlapping": lay.get("overlapping"),
-                "relaunched": relaunched_now,
-                "placed": [
-                    {
-                        "instance_id": p.get("instance_id"),
-                        "moved": p.get("moved"),
-                        "w": p.get("w"),
-                        "h": p.get("h"),
-                    }
-                    for p in (lay.get("placed") or [])
-                ],
-            }
-            if skipped_relaunch_reason:
-                step_row["skipped_relaunch"] = True
-                step_row["reason"] = skipped_relaunch_reason
-            out["steps"].append(step_row)
-            _emit_desk_receipt(
-                "windows_layout",
-                ok=bool(lay.get("ok")),
-                detail=str(lay.get("effective_mode") or "auto"),
-                extra={
-                    "placed": step_row.get("placed"),
-                    "overlapping": lay.get("overlapping"),
-                    "relaunched": [
-                        r.get("instance_id") for r in (lay.get("relaunched") or [])
-                    ],
-                    "skipped_relaunch": skipped_relaunch_reason,
-                },
-                root=root,
-            )
-        except Exception as exc:  # noqa: BLE001
-            out["steps"].append({"step": "windows_layout", "ok": False, "error": str(exc)})
-
-        want_record = want_record and bool(gates.get("allow_record")) and not survival_only
-        allow_recover = bool(gates.get("allow_recover"))
-        # Overnight record-off: stop captures + power off Streamers so labeling
-        # gets the RAM (do_record=False alone used to leave HD-Players up).
-        overnight_mode = str((sched or {}).get("mode") or "").startswith("overnight")
-        if overnight_mode and not want_record and not pause.get("booth"):
-            # Guide phonebook walk lives HERE only (label window 02–06 ET),
-            # once a week max — never during day tape. Run before we power
-            # Streamers off so one seat can still answer ADB.
-            try:
-                from .guide_catalog import mark_night_catalog, night_catalog_due
-
-                if night_catalog_due(root):
-                    census_iid = "Nougat32_1"
-                    remaining = max(30.0, deadline - time.time() - 20.0)
-                    # Cap so labeling still owns the night (short walk, not a dump).
-                    gc_timeout = min(180.0, remaining)
-                    if gc_timeout >= 60.0 and not _over_budget():
-                        gc = _run_module(
-                            [
-                                "guide-catalog",
-                                "parent-census",
-                                "--instance",
-                                census_iid,
-                                "--max-groups",
-                                "8",
-                            ],
-                            timeout=gc_timeout,
-                        )
-                        mark_night_catalog(
-                            root,
-                            ok=bool(gc.get("ok")),
-                            mode="parent_census",
-                            detail={"instance_id": census_iid, "timeout_s": gc_timeout},
-                        )
-                        out["steps"].append(
-                            {
-                                "step": "guide_catalog_night",
-                                "ok": bool(gc.get("ok")),
-                                "window": "overnight_label",
-                                "cadence": "weekly",
-                                "detail": gc.get("parsed") or gc,
-                            }
-                        )
-                    else:
-                        out["steps"].append(
-                            {
-                                "step": "guide_catalog_night",
-                                "ok": True,
-                                "skipped": True,
-                                "reason": "tick_budget",
-                            }
-                        )
-                else:
-                    out["steps"].append(
-                        {
-                            "step": "guide_catalog_night",
-                            "ok": True,
-                            "skipped": True,
-                            "reason": "weekly_not_due",
-                        }
-                    )
-            except Exception as exc:  # noqa: BLE001
-                out["steps"].append(
-                    {"step": "guide_catalog_night", "ok": False, "error": str(exc)}
-                )
-            # Idempotent keep-alive (desk_early already ran; tape_watchdog may too).
-            try:
-                from .farm_ops import ensure_overnight_label_running
-
-                kept = ensure_overnight_label_running(
-                    root,
-                    sched=sched,
-                    booth=False,
-                    source="desk",
-                )
-                release = kept.get("release") or {}
-                worker = kept.get("worker") or {}
-                out["steps"].append(
-                    {
-                        "step": "overnight_release_streams",
-                        "ok": bool(release.get("ok", True)),
-                        "skipped": release.get("skipped"),
-                        "reason": release.get("reason"),
-                        "stopped_jobs": len(release.get("stopped_jobs") or []),
-                        "stopped_instances": len(release.get("stopped_instances") or []),
-                        "released_locks": len(release.get("released_locks") or []),
-                    }
-                )
-                if worker.get("busy"):
-                    out["steps"].append(
-                        {
-                            "step": "overnight_verdict_busy",
-                            "ok": True,
-                            "lock": worker.get("lock"),
-                        }
-                    )
-                else:
-                    out["steps"].append(
-                        {"step": "overnight_verdict_spawn", **worker}
-                    )
-            except Exception as exc:  # noqa: BLE001
-                out["steps"].append(
-                    {
-                        "step": "overnight_verdict_spawn",
-                        "ok": False,
-                        "error": str(exc),
-                    }
-                )
-        # Sensible mode split: if we are not recording, do not retune / dump / jiggle.
-        # Overnight label + owner booth already set want_record=False; keep hands off TV.
+        # Bare tick: read the assignment, open that channel, record.
+        # The label window does not touch the players.
         if not want_record:
-            allow_recover = False
-            out["steps"].append(
+            out['steps'].append(
                 {
-                    "step": "tv_hands_off",
-                    "reason": "want_record_false",
-                    "detail": "Label/overnight/pause — no Streamers retune until capture is wanted",
+                    'step': 'seat_agent',
+                    'ok': True,
+                    'skipped': True,
+                    'reason': 'want_record_false',
+                    'detail': 'label window — desk does not open channels',
                 }
             )
-        # Survival must not re-load Ollama under RAM abort (see preflight).
-        allow_vision_gate = bool(gates.get("allow_vision"))
-        recover_budget = [recover_budget_n]
-        vision_budget = [vision_budget_n if allow_vision_gate else 0]
-        if survival_only:
-            out["survival_only"] = True
-            out["steps"].append(
-                {
-                    "step": "survival_vision_policy",
-                    "allow_vision": allow_vision_gate,
-                    "named_capture_lock": gates.get("named_capture_lock"),
-                    "note": (
-                        "record blocked; vision on only if free RAM clears floor"
-                        if allow_vision_gate
-                        else "record blocked; vision off under RAM pressure"
-                    ),
-                }
-            )
-            # Not enough free RAM for wanted streams → soft-recycle / reboot.
-            # Email only after ~10 min of the same survival failure (1-min desk).
-            try:
-                mem = (gates.get("memory") or {}) if isinstance(gates, dict) else {}
-                avail = float(mem.get("avail_gb") or 0)
-                want_n = int(max_streams or _desk_max_streams() or 2)
-                streak_row = _bump_desk_notify_streak(
-                    "desk_ram_starved", active=True, root=root
-                )
-                n: dict[str, Any] = {
-                    "ok": True,
-                    "skipped": True,
-                    "reason": f"streak_{streak_row.get('streak')}_lt_{DESK_NOTIFY_STREAK_MIN}",
-                }
-                if streak_row.get("should_email"):
-                    from .notify import notify
-
-                    detail = (
-                        f"Desk RAM starved for {want_n} stream(s): "
-                        f"avail={avail:.2f}GB < floor={MIN_RAM_GB}GB "
-                        f"for {streak_row.get('streak')}m. "
-                        f"Survival mode on — seat retune/record skipped. "
-                        f"blockers={gates.get('blockers')}."
-                    )
-                    n = notify(
-                        "desk_ram_starved_streams",
-                        detail=detail,
-                        dedupe_key=f"desk_ram:{want_n}",
-                        root=root,
-                    )
-                    if not n.get("skipped"):
-                        _mark_desk_notify_sent(
-                            "desk_ram_starved",
-                            int(streak_row.get("streak") or 0),
-                            root=root,
-                        )
-                out["steps"].append(
-                    {
-                        "step": "desk_ram_starved_notify",
-                        "ok": bool(n.get("ok")),
-                        "skipped": n.get("skipped"),
-                        "reason": n.get("reason"),
-                        "streak": streak_row.get("streak"),
-                        "avail_gb": avail,
-                        "want_streams": want_n,
-                        "floor_gb": MIN_RAM_GB,
-                    }
-                )
-            except Exception as exc:  # noqa: BLE001
-                out["steps"].append(
-                    {"step": "desk_ram_starved_notify", "ok": False, "error": str(exc)}
-                )
-            try:
-                from .host_reboot import (
-                    hd_player_private_leak,
-                    recycle_bluestacks_for_ram,
-                    request_windows_reboot,
-                    windows_reboot_allowed,
-                )
-
-                leak = hd_player_private_leak()
-                # Always soft-recycle when starved — leak flag alone missed dual-seat
-                # pressure under the desk floor.
-                recycled = recycle_bluestacks_for_ram(
-                    root=root,
-                    why="desk_ram_starved",
-                    dry_run=False,
-                    relaunch=True,
-                    stop_captures=True,
-                    force=False,
-                )
-                out["steps"].append(
-                    {
-                        "step": "recycle_bluestacks_for_ram",
-                        "ok": bool(recycled.get("ok")),
-                        "skipped": recycled.get("skipped"),
-                        "reason": recycled.get("reason"),
-                        "before_avail_gb": recycled.get("before_avail_gb"),
-                        "after_avail_gb": recycled.get("after_avail_gb"),
-                        "delta_avail_gb": recycled.get("delta_avail_gb"),
-                        "leak": leak,
-                        "leak_after": recycled.get("leak_after"),
-                    }
-                )
-                try:
-                    gates = preflight(root=root, hold_lock=True)
-                    out["guard"] = gates
-                    if gates.get("ok"):
-                        survival_only = False
-                        out["survival_only"] = False
-                        want_record = True and bool(gates.get("allow_record"))
-                        allow_recover = bool(gates.get("allow_recover"))
-                        out["want_record"] = want_record
-                        out["steps"].append(
-                            {
-                                "step": "preflight_after_recycle",
-                                "ok": True,
-                                "blockers": gates.get("blockers"),
-                                "want_record": want_record,
-                            }
-                        )
-                    else:
-                        out["steps"].append(
-                            {
-                                "step": "preflight_after_recycle",
-                                "ok": False,
-                                "blockers": gates.get("blockers"),
-                            }
-                        )
-                except Exception as gexc:  # noqa: BLE001
-                    out["steps"].append(
-                        {
-                            "step": "preflight_after_recycle",
-                            "ok": False,
-                            "error": str(gexc),
-                        }
-                    )
-
-                # Soft recycle did not clear survival → full PC reboot (Autologon).
-                still_starved = bool(survival_only) or (
-                    isinstance(gates, dict) and not gates.get("ok")
-                    and any(
-                        str(b).startswith("ram_free_gb=")
-                        for b in (gates.get("blockers") or [])
-                    )
-                )
-                if still_starved and windows_reboot_allowed(root):
-                    try:
-                        from .notify import notify as _notify
-
-                        mem2 = (
-                            (gates.get("memory") or {})
-                            if isinstance(gates, dict)
-                            else {}
-                        )
-                        avail2 = float(
-                            mem2.get("avail_gb")
-                            or recycled.get("after_avail_gb")
-                            or 0
-                        )
-                        _notify(
-                            "desk_ram_windows_reboot",
-                            detail=(
-                                f"Soft BlueStacks recycle left RAM starved "
-                                f"(avail={avail2:.2f}GB < {MIN_RAM_GB}GB). "
-                                f"Arming Windows reboot — Autologon should return "
-                                f"the farm session."
-                            ),
-                            dedupe_key="desk_ram_windows_reboot",
-                            root=root,
-                        )
-                    except Exception:  # noqa: BLE001
-                        pass
-                    rebooted = request_windows_reboot(
-                        root=root,
-                        why="desk_ram_starved_after_soft",
-                        dry_run=False,
-                        stop_captures=True,
-                    )
-                    out["steps"].append(
-                        {
-                            "step": "windows_reboot_for_ram",
-                            "ok": bool(rebooted.get("ok")),
-                            "skipped": rebooted.get("skipped"),
-                            "reason": rebooted.get("reason"),
-                            "rebooted": rebooted.get("rebooted"),
-                            "delay_s": rebooted.get("delay_s"),
-                            "why": rebooted.get("why"),
-                        }
-                    )
-            except Exception as exc:  # noqa: BLE001
-                out["steps"].append(
-                    {
-                        "step": "recycle_bluestacks_for_ram",
-                        "ok": False,
-                        "error": str(exc),
-                    }
-                )
         else:
-            # Healthy tick clears the RAM-starve email streak.
-            try:
-                _bump_desk_notify_streak("desk_ram_starved", active=False, root=root)
-            except Exception:
-                pass
-
-        recording = 0
-        board_seats_done = False
-        if run_schedule:
-            # Consume the board — do NOT rebuild demand here.
-            # OHushScheduleBuilder (every 4h / on demand) owns revise.
-            # Desk only restamps hold/player_status onto the published plan.
             try:
                 from .recording_schedule import publish_recording_schedule
 
                 board = publish_recording_schedule(root, rebuild_plan=False)
-                out["steps"].append(
-                    {
-                        "step": "recording_schedule_publish",
-                        "ok": True,
-                        "rebuild_plan": False,
-                        "source": board.get("source"),
-                        "override_active": bool(board.get("override_active")),
-                        "booking_active": bool(board.get("booking_active")),
-                        "url": (board.get("urls") or {}).get("local"),
-                        "assignments": [
-                            {
-                                "instance_id": a.get("instance_id"),
-                                "channel_id": a.get("channel_id"),
-                                "action": a.get("action"),
-                                "player_status": a.get("player_status"),
-                                "triage_need": (a.get("triage") or {}).get("need")
-                                if isinstance(a.get("triage"), dict)
-                                else a.get("triage_need"),
-                            }
-                            for a in (board.get("assignments") or [])
-                        ],
-                    }
-                )
-                out["recording_schedule"] = {
-                    "source": board.get("source"),
-                    "assignments": out["steps"][-1].get("assignments"),
+                asg = list(board.get('assignments') or [])
+                out['recording_schedule'] = {
+                    'source': board.get('source'),
+                    'assignments': [
+                        {
+                            'instance_id': a.get('instance_id'),
+                            'channel_id': a.get('channel_id'),
+                            'action': a.get('action'),
+                        }
+                        for a in asg
+                        if isinstance(a, dict)
+                    ],
                 }
-            except Exception as exc:  # noqa: BLE001
-                out["steps"].append(
+                out['steps'].append(
                     {
-                        "step": "recording_schedule_publish",
-                        "ok": False,
-                        "error": str(exc),
-                    }
-                )
-            # Sports/TNF: sync job.guide ← shortcut + page stale guides before due.
-            if allow_recover:
-                try:
-                    from .live_capture_guards import preflight_sports_jobs
-
-                    pref = preflight_sports_jobs(root=root)
-                    out["steps"].append(
-                        {
-                            "step": "sports_guide_preflight",
-                            "ok": bool(pref.get("ok")),
-                            "synced": len(pref.get("synced") or []),
-                            "stale_pages": len(pref.get("stale_pages") or []),
-                        }
-                    )
-                except Exception as exc:  # noqa: BLE001
-                    out["steps"].append(
-                        {"step": "sports_guide_preflight", "ok": False, "error": str(exc)}
-                    )
-            # Materialize plan → jobs + run-due only when tape is owed.
-            if allow_recover and want_record:
-                try:
-                    from .coverage_farm import schedule_from_plan
-
-                    sfp = schedule_from_plan(
-                        root,
-                        rebuild_plan=False,
-                        dry_run=False,
-                    )
-                    out["steps"].append(
-                        {
-                            "step": "schedule_from_plan",
-                            "ok": bool(sfp.get("ok")),
-                            "jobs": len(sfp.get("jobs") or []),
-                            "skipped": len(sfp.get("skipped") or []),
-                            "schedule_source": sfp.get("schedule_source"),
-                        }
-                    )
-                except Exception as exc:  # noqa: BLE001
-                    out["steps"].append(
-                        {"step": "schedule_from_plan", "ok": False, "error": str(exc)}
-                    )
-                if _over_budget():
-                    out["steps"].append(
-                        {
-                            "step": "schedule_run_due",
-                            "ok": True,
-                            "skipped": True,
-                            "reason": "tick_budget",
-                        }
-                    )
-                else:
-                    # Cap so instance loop still gets time this tick.
-                    due_timeout = min(
-                        90.0, max(20.0, deadline - time.time() - 25.0)
-                    )
-                    due = _run_module(
-                        ["schedule", "run-due"], timeout=due_timeout
-                    )
-                    out["steps"].append(
-                        {"step": "schedule_run_due", "ok": due.get("ok")}
-                    )
-            elif not want_record:
-                out["steps"].append(
-                    {
-                        "step": "schedule_run_due",
-                        "ok": True,
-                        "skipped": True,
-                        "reason": "want_record_false",
-                    }
-                )
-
-            # --- BOARD FIRST -------------------------------------------------
-            # Open+tape the published want before any chore can eat the tick.
-            if not want_record:
-                out["steps"].append(
-                    {
-                        "step": "seat_agent",
-                        "ok": True,
-                        "skipped": True,
-                        "reason": "want_record_false",
-                        "detail": "label/overnight — hands off Streamers seats",
-                    }
-                )
-                board_seats_done = True
-                reconcile_seat = None  # type: ignore[assignment]
-            else:
-                try:
-                    from .seat_agent import reconcile_seat
-                except Exception as exc:  # noqa: BLE001
-                    out["steps"].append(
-                        {"step": "seat_agent_import", "ok": False, "error": str(exc)}
-                    )
-                    reconcile_seat = None  # type: ignore[assignment]
-            if not board_seats_done:
-                out["steps"].append(
-                    {
-                        "step": "board_first",
-                        "ok": True,
-                        "detail": "seats before unique/heartbeat/todos",
-                    }
-                )
-            for row in enabled_streamers(root):
-                if reconcile_seat is None:
-                    break
-                if _over_budget():
-                    out["steps"].append(
-                        {
-                            "step": "tick_budget_abort",
-                            "ok": True,
-                            "elapsed_s": round(time.time() - tick_started, 1),
-                            "budget_s": tick_budget_s,
-                            "detail": "skip remaining seats — desk tick must finish",
-                        }
-                    )
-                    break
-                heartbeat_desk_lock(root)
-                mid = memory_snapshot()
-                if float(mid.get("avail_gb") or 0) < MIN_RAM_GB:
-                    try:
-                        from .reclaim_capture_ram import execute_reclaim
-
-                        reclaim_cap = execute_reclaim(
-                            root=root, aggressive=True, dry_run=False
-                        )
-                        mid = reclaim_cap.get("after") or memory_snapshot()
-                        out["steps"].append(
-                            {
-                                "step": "abort_ram_pressure",
-                                "memory": mid,
-                                "reclaim_capture": {
-                                    "killed_n": reclaim_cap.get("killed_n"),
-                                    "ok": reclaim_cap.get("ok"),
-                                },
-                            }
-                        )
-                    except Exception as exc:  # noqa: BLE001
-                        out["steps"].append(
-                            {"step": "abort_ram_pressure", "error": str(exc)}
-                        )
-                    if float((mid or {}).get("avail_gb") or 0) < MIN_RAM_GB and not want_record:
-                        break
-                if _hd_player_count() > MAX_HD_PLAYERS:
-                    out["steps"].append({"step": "abort_hd_player_cap"})
-                    break
-                iid = str(row["id"])
-                do_rec = want_record and recording < max_streams
-                seat_out = reconcile_seat(
-                    iid,
-                    root=root,
-                    minutes=minutes,
-                    want_record=do_rec,
-                    allow_freeze_restart=bool(allow_recover),
-                )
-                inst_out = {
-                    "instance_id": iid,
-                    "ok": bool(seat_out.get("ok")),
-                    "action": seat_out.get("action"),
-                    "want": seat_out.get("want"),
-                    "busy": seat_out.get("action")
-                    in {"hold", "retuned", "freeze_restarted", "tape_started"},
-                    "started": seat_out.get("started"),
-                    "steps": seat_out.get("steps") or [],
-                    "kind": "seat_agent",
-                }
-                out["instances"].append(inst_out)
-                out["steps"].append(
-                    {
-                        "step": "seat_agent",
-                        "instance_id": iid,
-                        "action": seat_out.get("action"),
-                        "ok": seat_out.get("ok"),
-                        "want": seat_out.get("want"),
-                        "reason": seat_out.get("reason"),
-                    }
-                )
-                log_decision(
-                    "seat_agent",
-                    instance_id=iid,
-                    ok=bool(seat_out.get("ok")),
-                    detail=str(seat_out.get("action") or ""),
-                    extra={
-                        "want": seat_out.get("want"),
-                        "reason": seat_out.get("reason"),
-                    },
-                    root=root,
-                )
-                if inst_out.get("busy") or seat_out.get("action") in {
-                    "retuned",
-                    "tape_started",
-                    "freeze_restarted",
-                    "hold",
-                }:
-                    recording += 1
-                if recording >= max_streams and not want_record:
-                    break
-                time.sleep(1.0)
-            board_seats_done = True
-            out["board_seats_done"] = True
-
-            # Prove-open only when no live capture on that instance (desk triage owns FS).
-            if allow_recover:
-                try:
-                    from .live_capture_guards import prove_open_upcoming_sports
-
-                    proved = prove_open_upcoming_sports(
-                        root=root, execute=True, skip_if_capture_busy=True
-                    )
-                    out["steps"].append(
-                        {
-                            "step": "prove_open_sports",
-                            "ok": bool(proved.get("ok")),
-                            "results": len(proved.get("results") or []),
-                            "skipped": proved.get("skipped"),
-                        }
-                    )
-                except TypeError:
-                    # Older signature without skip_if_capture_busy.
-                    try:
-                        from .live_capture_guards import prove_open_upcoming_sports
-
-                        proved = prove_open_upcoming_sports(root=root, execute=False)
-                        out["steps"].append(
-                            {
-                                "step": "prove_open_sports",
-                                "ok": True,
-                                "dry": True,
-                                "note": "execute=False — avoid thrash until signature ships",
-                            }
-                        )
-                    except Exception as exc:  # noqa: BLE001
-                        out["steps"].append(
-                            {"step": "prove_open_sports", "ok": False, "error": str(exc)}
-                        )
-                except Exception as exc:  # noqa: BLE001
-                    out["steps"].append(
-                        {"step": "prove_open_sports", "ok": False, "error": str(exc)}
-                    )
-            # Booking must have advancing tape — picture-up is not enough (TNF night).
-            try:
-                from .live_capture_guards import (
-                    check_booking_identity,
-                    check_booking_tape,
-                    write_live_capture_guard_board,
-                )
-
-                tape = check_booking_tape(root=root)
-                out["steps"].append(
-                    {
-                        "step": "booking_tape_watch",
-                        "ok": bool(tape.get("ok")),
-                        "skipped": tape.get("skipped"),
-                        "issues": len(tape.get("issues") or []),
-                        "pair": tape.get("pair"),
-                    }
-                )
-                # Hygiene: cloud creds, orphan session procs, mid-take chunk ship, disk.
-                try:
-                    from .capture_hygiene import hygiene_tick
-
-                    hyg = hygiene_tick(root=root)
-                    out["steps"].append(
-                        {
-                            "step": "capture_hygiene",
-                            "ok": bool(hyg.get("ok")),
-                            "creds_ok": (hyg.get("creds") or {}).get("ok"),
-                            "pending_total": (hyg.get("ship") or {}).get("pending_total"),
-                            "disk_free_gb": ((hyg.get("ship") or {}).get("disk") or {}).get(
-                                "free_gb"
-                            ),
-                            "orphans_killed": len((hyg.get("orphans") or {}).get("killed") or []),
-                        }
-                    )
-                except Exception as exc:  # noqa: BLE001
-                    out["steps"].append(
-                        {"step": "capture_hygiene", "ok": False, "error": str(exc)}
-                    )
-                # Off-air EPG slate with advancing stills is still a dead take.
-                try:
-                    from .off_air_gate import check_locks_off_air
-
-                    off = check_locks_off_air(root=root, preempt=True)
-                    out["steps"].append(
-                        {
-                            "step": "off_air_lock_watch",
-                            "ok": bool(off.get("ok")),
-                            "issues": len(off.get("issues") or []),
-                            "preempted": len(off.get("actions") or []),
-                        }
-                    )
-                    _emit_desk_receipt(
-                        "off_air_lock_watch",
-                        ok=bool(off.get("ok")),
-                        detail=f"issues={len(off.get('issues') or [])}",
-                        extra={"issues": off.get("issues"), "actions": off.get("actions")},
-                        root=root,
-                    )
-                except Exception as exc:  # noqa: BLE001
-                    out["steps"].append(
-                        {"step": "off_air_lock_watch", "ok": False, "error": str(exc)}
-                    )
-                ident = check_booking_identity(root=root)
-                out["steps"].append(
-                    {
-                        "step": "booking_identity_watch",
-                        "ok": bool(ident.get("ok")),
-                        "skipped": ident.get("skipped"),
-                        "issues": len(ident.get("issues") or []),
-                    }
-                )
-                board = write_live_capture_guard_board(root=root)
-                out["steps"].append(
-                    {
-                        "step": "live_capture_guard_board",
-                        "ok": bool(board.get("ok")),
-                        "path": (board.get("paths") or {}).get("md"),
+                        'step': 'schedule_stamp',
+                        'ok': True,
+                        'source': board.get('source'),
+                        'n': len(asg),
                     }
                 )
             except Exception as exc:  # noqa: BLE001
-                out["steps"].append(
-                    {"step": "booking_tape_watch", "ok": False, "error": str(exc)}
-                )
-            minute = datetime.now().minute
-            # Guide refresh is heavy — skip while any streamers capture lock is live
-            # (used to search-open over a recording player).
-            if minute in {0, 30} and allow_recover and recover_budget[0] > 0:
-                any_live = False
-                try:
-                    for row in enabled_streamers(root):
-                        lk = get_lock("streamers", str(row.get("id") or ""), root)
-                        if lk and not str(lk.get("session_id") or "").startswith(
-                            "starting_"
-                        ):
-                            any_live = True
-                            break
-                except Exception:
-                    any_live = True
-                if any_live:
-                    out["steps"].append(
-                        {
-                            "step": "guide_refresh",
-                            "ok": True,
-                            "skipped": True,
-                            "reason": "capture_busy",
-                        }
-                    )
-                else:
-                    recover_budget[0] -= 1
-                    gr = _run_module(
-                        ["schedule", "guide-refresh", "--horizon-hours", "96"],
-                        timeout=480.0,
-                    )
-                    out["steps"].append({"step": "guide_refresh", "ok": gr.get("ok")})
-            # Guide catalog phonebook: never during day tape. Weekly walk runs
-            # only in the overnight label window (see guide_catalog_night above).
-            out["steps"].append(
-                {
-                    "step": "guide_catalog_day",
-                    "ok": True,
-                    "skipped": True,
-                    "reason": "label_window_only",
-                    "detail": "02:00–06:00 ET · weekly max",
-                }
-            )
-
-        # After seats: duplicates may only re-open the board channel (no random local).
-        if allow_recover and recover_budget[0] > 0:
-            try:
-                from .stream_status import enforce_unique_programs
-
-                uniq = enforce_unique_programs(root=root, execute=True)
-                retunes = [
-                    a
-                    for a in (uniq.get("actions") or [])
-                    if a.get("action") == "retune"
-                ]
-                if retunes:
-                    recover_budget[0] = max(0, recover_budget[0] - 1)
-                out["steps"].append(
-                    {
-                        "step": "enforce_unique_programs",
-                        "ok": bool(uniq.get("ok")),
-                        "duplicates_found": uniq.get("duplicates_found"),
-                        "actions": uniq.get("actions"),
-                    }
-                )
-                _emit_desk_receipt(
-                    "enforce_unique",
-                    ok=bool(uniq.get("ok")),
-                    detail=f"dups={uniq.get('duplicates_found')}",
-                    extra={"actions": uniq.get("actions")},
-                    root=root,
-                )
-            except Exception as exc:  # noqa: BLE001
-                out["steps"].append(
-                    {"step": "enforce_unique_programs", "ok": False, "error": str(exc)}
+                out['steps'].append(
+                    {'step': 'schedule_stamp', 'ok': False, 'error': str(exc)}
                 )
 
-        # Fleet probe only — instance_tick triage owns fixes (scan_and_fix
-        # force=True ladder was who's-on-first with the command center).
-        if allow_recover and recover_budget[0] > 1 and not _over_budget():
-            try:
-                from .heartbeat_fix import scan_and_fix
+            from .seat_agent import reconcile_seat
 
-                reserve = max(1, enabled_n)
-                # max_fixes=0 → probe receipts only; triage dispatches the fix.
-                max_fixes = 0
-                hb = scan_and_fix(root=root, max_fixes=max_fixes)
-                fixed_n = int(hb.get("fixed") or 0)
-                if fixed_n:
-                    recover_budget[0] = max(reserve, recover_budget[0] - fixed_n)
-                hb_results = [
-                    {
-                        "instance_id": r.get("instance_id"),
-                        "ok": r.get("ok"),
-                        "skipped": r.get("skipped"),
-                        "reason": r.get("reason")
-                        or (r.get("probe") or {}).get("reason"),
-                        "steps": [
-                            s.get("step")
-                            for s in (r.get("steps") or [])
-                            if isinstance(s, dict)
-                        ][:12],
-                    }
-                    for r in (hb.get("results") or [])
-                ]
-                out["steps"].append(
-                    {
-                        "step": "heartbeat_scan",
-                        "ok": bool(hb.get("ok")),
-                        "fixed": fixed_n,
-                        "results": hb_results,
-                    }
-                )
-                for r in hb_results:
-                    log_decision(
-                        "heartbeat_scan_result",
-                        instance_id=str(r.get("instance_id") or "") or None,
-                        ok=bool(r.get("ok")),
-                        detail=str(r.get("reason") or ""),
-                        extra={"skipped": r.get("skipped"), "fix_steps": r.get("steps")},
-                        root=root,
-                    )
-                _emit_desk_receipt(
-                    "heartbeat_scan",
-                    ok=bool(hb.get("ok")),
-                    detail=f"fixed={fixed_n}",
-                    extra={"results": hb_results},
-                    root=root,
-                )
-            except Exception as exc:  # noqa: BLE001
-                out["steps"].append(
-                    {"step": "heartbeat_scan", "ok": False, "error": str(exc)}
-                )
-
-        # Seats already ran board-first (right after schedule publish). Chores
-        # above (unique / heartbeat) must not re-open seats here.
-        if board_seats_done:
-            out["steps"].append(
-                {
-                    "step": "seat_agent",
-                    "ok": True,
-                    "skipped": True,
-                    "reason": "already_board_first",
-                }
-            )
-        else:
-            # Fallback when run_schedule=False skipped the early pass.
             recording = 0
-            if not want_record:
-                out["steps"].append(
+            for row in enabled_streamers(root):
+                if recording >= max_streams:
+                    break
+                iid = str(row['id'])
+                heartbeat_desk_lock(root)
+                try:
+                    seat_out = reconcile_seat(
+                        iid,
+                        root=root,
+                        minutes=minutes,
+                        want_record=True,
+                        allow_freeze_restart=True,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    seat_out = {
+                        "ok": False,
+                        "action": "failed",
+                        "reason": str(exc),
+                        "want": None,
+                        "place": None,
+                        "steps": [],
+                    }
+                seat_reason = str(seat_out.get('reason') or '') or None
+                seat_place = str(seat_out.get('place') or '') or None
+                out['instances'].append(
                     {
-                        "step": "seat_agent",
-                        "ok": True,
-                        "skipped": True,
-                        "reason": "want_record_false",
-                        "detail": "label/overnight — hands off Streamers seats",
+                        'instance_id': iid,
+                        'ok': bool(seat_out.get('ok')),
+                        'action': seat_out.get('action'),
+                        'want': seat_out.get('want'),
+                        'reason': seat_reason,
+                        'place': seat_place,
+                        'busy': seat_out.get('action')
+                        in {
+                            'hold',
+                            'retuned',
+                            'freeze_restarted',
+                            'tape_started',
+                            'recovered',
+                            'recording',
+                        },
+                        'kind': 'seat_agent',
                     }
                 )
-                reconcile_seat = None  # type: ignore[assignment]
-            else:
-                try:
-                    from .seat_agent import reconcile_seat
-                except Exception as exc:  # noqa: BLE001
-                    out["steps"].append(
-                        {"step": "seat_agent_import", "ok": False, "error": str(exc)}
-                    )
-                    reconcile_seat = None  # type: ignore[assignment]
-            for row in enabled_streamers(root):
-                if reconcile_seat is None:
-                    break
-                if _over_budget():
-                    out["steps"].append(
+                brief = []
+                for row_s in seat_out.get('steps') or []:
+                    if not isinstance(row_s, dict):
+                        continue
+                    brief.append(
                         {
-                            "step": "tick_budget_abort",
-                            "ok": True,
-                            "elapsed_s": round(time.time() - tick_started, 1),
-                            "budget_s": tick_budget_s,
-                            "detail": "skip remaining seats — desk tick must finish",
+                            'step': row_s.get('step'),
+                            'ok': row_s.get('ok'),
+                            'place': row_s.get('place'),
+                            'reason': row_s.get('reason'),
+                            'action': row_s.get('action'),
                         }
                     )
-                    break
-                iid = str(row["id"])
-                do_rec = want_record and recording < max_streams
-                seat_out = reconcile_seat(
-                    iid,
-                    root=root,
-                    minutes=minutes,
-                    want_record=do_rec,
-                    allow_freeze_restart=bool(allow_recover),
-                )
-                out["instances"].append(
+                out['steps'].append(
                     {
-                        "instance_id": iid,
-                        "ok": bool(seat_out.get("ok")),
-                        "action": seat_out.get("action"),
-                        "want": seat_out.get("want"),
-                        "kind": "seat_agent",
+                        'step': 'seat_agent',
+                        'instance_id': iid,
+                        'action': seat_out.get('action'),
+                        'ok': seat_out.get('ok'),
+                        'want': seat_out.get('want'),
+                        'reason': seat_out.get('reason'),
+                        'place': seat_out.get('place'),
+                        'steps': brief,
                     }
                 )
-                out["steps"].append(
-                    {
-                        "step": "seat_agent",
-                        "instance_id": iid,
-                        "action": seat_out.get("action"),
-                        "ok": seat_out.get("ok"),
-                        "want": seat_out.get("want"),
-                        "reason": seat_out.get("reason"),
-                    }
-                )
-                if seat_out.get("action") in {
-                    "retuned",
-                    "tape_started",
-                    "freeze_restarted",
-                    "hold",
+                if seat_out.get('ok') and seat_out.get('action') in {
+                    'hold',
+                    'retuned',
+                    'freeze_restarted',
+                    'tape_started',
+                    'recovered',
+                    'recording',
                 }:
                     recording += 1
-                time.sleep(1.0)
-
-        # Open-model todo AFTER per-instance fixes (same recover pool; don't starve clones).
-        try:
-            from .open_model_todos import desk_work_once, next_open, reprioritize
-
-            repo = reprioritize(root)
-            out["steps"].append(
-                {
-                    "step": "hush_todos_reprioritize",
-                    "ok": repo.get("ok"),
-                    "open": repo.get("open"),
-                    "fleet_ingested": repo.get("fleet_ingested"),
-                    "top": (repo.get("top") or {}).get("todo_key")
-                    if isinstance(repo.get("top"), dict)
-                    else None,
-                }
-            )
-            if allow_recover and recover_budget[0] > 0 and repo.get("open"):
-                worked = desk_work_once(root, owner="desk")
-                todo_key = str((worked.get("todo") or {}).get("todo_key") or "")
-                todo_iid = None
-                try:
-                    from .open_model_todos import _todo_instance_id
-
-                    todo_iid = _todo_instance_id(worked.get("todo") or {})
-                except Exception:
-                    todo_iid = None
-                out["steps"].append(
-                    {
-                        "step": "hush_todo_work",
-                        "ok": worked.get("ok"),
-                        "todo_key": todo_key,
-                        "fix": {
-                            k: (worked.get("fix") or {}).get(k)
-                            for k in ("resolved", "blocked", "lesson", "ok")
-                        },
-                    }
-                )
-                log_decision(
-                    "hush_todo_work",
-                    instance_id=todo_iid,
-                    ok=bool(worked.get("ok")),
-                    detail=todo_key,
-                    extra={
-                        "fix": out["steps"][-1].get("fix"),
-                        "fix_steps": [
-                            s.get("step")
-                            for s in ((worked.get("fix") or {}).get("steps") or [])
-                            if isinstance(s, dict)
-                        ][:12],
-                    },
-                    root=root,
-                )
-                _emit_desk_receipt(
-                    "todo_work",
-                    ok=bool(worked.get("ok")),
-                    detail=todo_key,
-                    extra={"fix": out["steps"][-1].get("fix")},
-                    root=root,
-                )
-                if not worked.get("skipped"):
-                    recover_budget[0] = max(0, recover_budget[0] - 1)
-            out["hush_todo_top"] = next_open(root)
-        except Exception as exc:  # noqa: BLE001
-            out["steps"].append({"step": "hush_todos", "ok": False, "error": str(exc)})
-
-        out["guard"]["budgets_left"] = {
-            "recover": recover_budget[0],
-            "vision": vision_budget[0],
-            "recording_slots_used": recording,
-        }
+            out['board_seats_done'] = True
 
         # Outcome scoreboard (expected vs live). Watchdog also writes this every 1m.
         try:
@@ -4355,16 +3307,20 @@ def _write_board(
             f"{gates.get('other_desk_pythons')} {gates.get('other_desk_pids') or []}",
             f"- Limits: `{json.dumps(gates.get('limits') or {})}`",
             "",
-            "| Instance | Action | Kind | Identity health | Reason | Busy |",
-            "|---|---|---|---|---|---|",
+            "| Instance | Action | Kind | Want | Reason | Place | Busy |",
+            "|---|---|---|---|---|---|---|",
         ]
     )
     for inst in out.get("instances") or []:
         h = inst.get("health") or {}
-        reason = str(h.get("reason") or "—").replace("|", "/")[:48]
+        reason = str(
+            inst.get("reason") or h.get("reason") or "—"
+        ).replace("|", "/")[:48]
+        place = str(inst.get("place") or "—").replace("|", "/")[:28]
+        want = str(inst.get("want") or "—").replace("|", "/")[:28]
         lines.append(
             f"| {inst.get('instance_id')} | {inst.get('action')} | {inst.get('kind')} | "
-            f"{h.get('ok')} | {reason} | {inst.get('busy')} |"
+            f"{want} | {reason} | {place} | {inst.get('busy')} |"
         )
     # Show tick control steps (unique / heartbeat / todos) for receipts.
     control = [
@@ -4433,8 +3389,9 @@ def install_task(
                 "@echo off",
                 f"set OHUSH_DATA_ROOT={root}",
                 f"set OHUSH_VISION=1",
+                f"set PYTHONUNBUFFERED=1",
                 f"cd /d {repo}",
-                f'"{py}" -m tools.windows_lab desk tick >> "{root}\\work\\logs\\desk_orchestrator.log" 2>&1',
+                f'"{py}" -u -m tools.windows_lab desk tick >> "{root}\\work\\logs\\desk_orchestrator.log" 2>&1',
                 "",
             ]
         ),
@@ -4445,9 +3402,10 @@ def install_task(
     hidden.write_text(
         "\r\n".join(
             [
-                "' Hidden launcher - no console flash",
+                "' Hidden launcher - no console flash. Quit with the cmd exit code.",
                 'Set sh = CreateObject("WScript.Shell")',
-                f'sh.Run "cmd /c ""{wrapper}""", 0, True',
+                f'code = sh.Run("cmd /c ""{wrapper}""", 0, True)',
+                "WScript.Quit code",
                 "",
             ]
         ),

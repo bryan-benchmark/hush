@@ -27,11 +27,14 @@ export function middleware(request: NextRequest) {
       return NextResponse.redirect(home);
     }
 
-    // Solo /farm, /verdict, /dashboard, /schedule on ohush.co — same password gate.
+    // Solo /farm, /fleet, /verdict, /dashboard, /schedule on ohush.co — same password gate.
     const farmPath =
       path === "/farm" ||
       path.startsWith("/farm/") ||
       path.startsWith("/api/farm") ||
+      path === "/fleet" ||
+      path.startsWith("/fleet/") ||
+      path.startsWith("/api/fleet") ||
       path === "/verdict" ||
       path.startsWith("/verdict/") ||
       path === "/dashboard" ||
@@ -84,19 +87,21 @@ export function middleware(request: NextRequest) {
       const next =
         path.startsWith("/api/farm") || path.startsWith("/api/lab-status")
           ? "/status"
-          : path === "/dashboard" ||
-              path.startsWith("/dashboard/") ||
-              path === "/overnight" ||
-              path === "/api/overnight"
-            ? "/dashboard"
-            : path === "/schedule" ||
-                path.startsWith("/schedule/") ||
-                path === "/recording-schedule" ||
-                path === "/api/schedule"
-              ? "/schedule"
-              : path.startsWith("/verdict")
-                ? "/verdict"
-                : path;
+          : path === "/fleet" || path.startsWith("/fleet/") || path.startsWith("/api/fleet")
+            ? "/fleet"
+            : path === "/dashboard" ||
+                path.startsWith("/dashboard/") ||
+                path === "/overnight" ||
+                path === "/api/overnight"
+              ? "/dashboard"
+              : path === "/schedule" ||
+                  path.startsWith("/schedule/") ||
+                  path === "/recording-schedule" ||
+                  path === "/api/schedule"
+                ? "/schedule"
+                : path.startsWith("/verdict")
+                  ? "/verdict"
+                  : path;
       enter.searchParams.set("next", next);
       return NextResponse.redirect(enter);
     }
@@ -126,6 +131,8 @@ export function middleware(request: NextRequest) {
     path.startsWith("/crowd") ||
     path.startsWith("/farm") ||
     path.startsWith("/api/farm") ||
+    path.startsWith("/fleet") ||
+    path.startsWith("/api/fleet") ||
     path.startsWith("/verdict") ||
     path.startsWith("/dashboard") ||
     path === "/overnight" ||
@@ -141,19 +148,21 @@ export function middleware(request: NextRequest) {
       "next",
       path.startsWith("/api/farm") || path.startsWith("/api/lab-status")
         ? "/status"
-        : path === "/dashboard" ||
-            path.startsWith("/dashboard/") ||
-            path === "/overnight" ||
-            path === "/api/overnight"
-          ? "/dashboard"
-          : path === "/schedule" ||
-              path.startsWith("/schedule/") ||
-              path === "/recording-schedule" ||
-              path === "/api/schedule"
-            ? "/schedule"
-            : path.startsWith("/verdict")
-              ? "/verdict"
-              : path,
+        : path === "/fleet" || path.startsWith("/fleet/") || path.startsWith("/api/fleet")
+          ? "/fleet"
+          : path === "/dashboard" ||
+              path.startsWith("/dashboard/") ||
+              path === "/overnight" ||
+              path === "/api/overnight"
+            ? "/dashboard"
+            : path === "/schedule" ||
+                path.startsWith("/schedule/") ||
+                path === "/recording-schedule" ||
+                path === "/api/schedule"
+              ? "/schedule"
+              : path.startsWith("/verdict")
+                ? "/verdict"
+                : path,
     );
   }
   return NextResponse.redirect(enter);

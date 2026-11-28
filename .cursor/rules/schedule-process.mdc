@@ -1,0 +1,34 @@
+---
+description: The recording process is one ChatGPT schedule every 4 hours, then the orchestrator plays that rank order and records.
+alwaysApply: true
+---
+
+# Schedule process
+
+This is the whole assignment process. Do not add a second opinion about what should be on.
+
+## The call
+
+Every 4 hours, one ChatGPT call with web search. It returns the schedule: each half-hour, shows in rank order. That JSON is the only schedule.
+
+The same call can be run on demand. It ignores the cache and publishes the schedule:
+
+`python -m tools.windows_lab schedule_builder rerun`
+
+If the call fails or the JSON is unusable, keep recording the last good schedule. Email and text the owner.
+
+## The players
+
+The orchestrator puts on that schedule. Take the rank order and use it up to the number of streams that can run. That number can grow later. One show per stream, in the order ChatGPT returned. Skip a row that cannot be opened, then take the next rank, and stop at the stream count.
+
+Opening the named channel, restarting a dead player, and keeping the tape rolling are part of putting the schedule on. Choosing a different show is not.
+
+No agent override, no booking, no weekday window, and no second ranking may replace the schedule.
+
+## Recording
+
+Record whenever the lab is not labeling.
+
+2:00–6:00am ET is labeling. The tape is off. After labeling, restart the computer and get the players back on the schedule as fast as possible. If that setup takes more than 30 minutes, email the owner.
+
+Parent sections on the guide come and go. Re-read that list once every 24 hours during the labeling window, when the tape is already off. Do not scroll the guide for a parent refresh while a show is being recorded.

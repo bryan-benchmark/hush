@@ -1,12 +1,11 @@
 """1-minute tape watchdog — outcome check, not ADB doctor.
 
-IF must_record (or schedule do_record during live preempt):
-  each enabled streamers box must have advancing audio.
-  IF not → seat_agent (same prove-then-cutover as desk).
-IF gap / schedule_unmet persists ≥10 minutes (same failure) → email.
-
-Desk also runs every 1 minute (board-first open+tape). Emails stay at 10m
-same-failure so the faster cron does not spam.
+6:00am–2:00am ET: each enabled player records whatever is on screen.
+The channel walk does not have to finish first, and the wrong channel
+does not stop the tape. 2:00–6:00am ET is the label window: tape stays off.
+If the recorder is down for 15 minutes, email.
+If a live tape has no audio for 15 minutes, email.
+A channel that cannot be found is emailed by the walk after 15 minutes.
 """
 
 from __future__ import annotations
@@ -26,8 +25,9 @@ from .coverage_farm import indexes_dir
 SCOREBOARD_JSON = "RECORD_SCOREBOARD.json"
 SCOREBOARD_MD = "RECORD_SCOREBOARD.md"
 STATE_JSON = "tape_watchdog_state.json"
-# 1-min ticks → email only after ~10 minutes of the same failure.
-GAP_STREAK_ALERT = 10
+# 1-min ticks → email only after 15 minutes with the recorder down.
+GAP_STREAK_ALERT = 15
+AUDIO_GAP_STREAK_ALERT = 15
 SCHEDULE_FAIL_STREAK_ALERT = 10
 
 
@@ -201,7 +201,7 @@ def acquire_watchdog_lock(root: Path | None = None) -> tuple[bool, dict[str, Any
             if path.is_file():
                 path.unlink()
         except OSError:
-            pass
+            return False, {"error": "watchdog_busy", "holder": cur}
     row = {
         "pid": os.getpid(),
         "started_unix": now,
@@ -209,7 +209,15 @@ def acquire_watchdog_lock(root: Path | None = None) -> tuple[bool, dict[str, Any
         "heartbeat_unix": now,
     }
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(row, indent=2), encoding="utf-8")
+    # Exclusive create so two ticks that start in the same second cannot both open.
+    try:
+        fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        return False, {"error": "watchdog_busy", "holder": {"pid": None}}
+    except OSError as exc:
+        return False, {"error": "watchdog_busy", "detail": str(exc)}
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps(row, indent=2))
     return True, row
 
 
@@ -327,85 +335,49 @@ def _ensure_tape_body(
         health["skipped_booth"] = True
         start_missing = False
 
-    # Seat agent owns dark + schedule_unmet (same prove-then-cutover as desk).
+    # 6am–2am: a dark player starts recording whatever is on screen.
+    # A wrong channel does not stop a tape that is already running.
+    # The desk still walks the guide; it does not own the start.
     need_reconcile = bool(start_missing) and bool(health.get("want_record")) and (
         int(health.get("gap") or 0) > 0 or int(health.get("schedule_unmet") or 0) > 0
     )
     if need_reconcile:
-        from .seat_agent import reconcile_seat
-
         for row in health.get("instances") or []:
             iid = str(row.get("instance_id") or "")
             if not iid:
                 continue
             tape_ok = bool(row.get("live"))
-            unmet = bool(row.get("schedule_unmet"))
-            if tape_ok and not unmet:
-                skipped.append({"instance_id": iid, "why": "full_live"})
-                continue
-            try:
-                from .pipeline_lease import lease_held, reclaim_hung_lease
-
-                held = lease_held(iid, root=root)
-                if held.get("held"):
-                    stolen = reclaim_hung_lease(iid, root=root)
-                    if stolen.get("reclaimed"):
-                        skipped.append(
-                            {
-                                "instance_id": iid,
-                                "why": f"lease_reclaimed:{stolen.get('age_s')}s",
-                            }
-                        )
-                        held = lease_held(iid, root=root)
-                if held.get("held"):
-                    skipped.append(
-                        {
-                            "instance_id": iid,
-                            "why": f"lease:{held.get('owner')}:{held.get('purpose')}",
-                        }
-                    )
-                    continue
-            except Exception:
-                pass
-            lock = get_lock("streamers", iid, root=root)
-            lock_sid = str((lock or {}).get("session_id") or "")
-            if lock_sid.startswith("starting_"):
-                skipped.append({"instance_id": iid, "why": "starting_lock"})
-                continue
-            # Keep watchdog single-flight lock fresh across long seat opens.
-            try:
-                path = _watchdog_lock_path(root)
-                if path.is_file():
-                    cur = json.loads(path.read_text(encoding="utf-8"))
-                    if int(cur.get("pid") or 0) == os.getpid():
-                        cur["heartbeat_unix"] = time.time()
-                        path.write_text(json.dumps(cur, indent=2), encoding="utf-8")
-            except Exception:
-                pass
-            try:
-                out = reconcile_seat(
-                    iid,
-                    root=root,
-                    minutes=minutes,
-                    want_record=True,
-                    allow_freeze_restart=True,
-                )
-                started.append(
+            if tape_ok:
+                skipped.append(
                     {
                         "instance_id": iid,
-                        "ok": bool(out.get("ok")),
-                        "channel_id": out.get("want"),
-                        "action": out.get("action"),
-                        "session_id": (out.get("started") or {}).get("session_id")
-                        or out.get("session_id"),
-                        "pid": (out.get("started") or {}).get("pid"),
-                        "error": out.get("reason") or out.get("error"),
-                        "via": "seat_agent",
-                        "skipped": out.get("skipped"),
+                        "why": "already_recording",
+                        "channel_id": row.get("channel_id"),
                     }
                 )
+                continue
+            try:
+                started_row = start_on_air_record(
+                    instance_id=iid,
+                    channel_id="ON_AIR_CONTINUE",
+                    minutes=minutes,
+                    detach=True,
+                    root=root,
+                    skip_off_air_gate=True,
+                )
             except Exception as exc:  # noqa: BLE001
-                skipped.append({"instance_id": iid, "why": f"seat_agent:{exc}"})
+                started_row = {"ok": False, "error": str(exc)}
+            started.append(
+                {
+                    "instance_id": iid,
+                    "ok": bool(started_row.get("ok")),
+                    "channel_id": row.get("channel_id") or "ON_AIR_CONTINUE",
+                    "error": started_row.get("error"),
+                    "why": "record_default_window",
+                    "session_id": started_row.get("session_id"),
+                    "pid": started_row.get("pid"),
+                }
+            )
 
     # Recompute after starts
     after = evaluate_tape_health(root=root)
@@ -419,6 +391,17 @@ def _ensure_tape_body(
         state["schedule_fail_streak"] = int(state.get("schedule_fail_streak") or 0) + 1
     else:
         state["schedule_fail_streak"] = 0
+    # Live session whose audio is not capturing. A missing session is the tape gap.
+    audio_down = False
+    if after.get("want_record"):
+        for row in after.get("instances") or []:
+            if row.get("live") and row.get("audio_ok") is False:
+                audio_down = True
+                break
+    if audio_down:
+        state["audio_gap_streak"] = int(state.get("audio_gap_streak") or 0) + 1
+    else:
+        state["audio_gap_streak"] = 0
     state["updated_utc"] = _now_iso()
     state["last_gap"] = after.get("gap")
     state["last_schedule_unmet"] = after.get("schedule_unmet")
@@ -489,12 +472,14 @@ def _ensure_tape_body(
     except Exception as exc:  # noqa: BLE001
         after["minute_checks_error"] = str(exc)
 
-    # Email only after ~10 minutes of the *same* failure (1-min ticks).
+    # Email only after 15 minutes with the recorder down (1-min ticks).
     alerted = False
     streak = int(state.get("gap_streak") or 0)
     sched_streak = int(state.get("schedule_fail_streak") or 0)
+    audio_streak = int(state.get("audio_gap_streak") or 0)
     prev_alerted_streak = int(state.get("last_alerted_streak") or 0)
     prev_alerted_sched = int(state.get("last_alerted_schedule_streak") or 0)
+    prev_alerted_audio = int(state.get("last_alerted_audio_streak") or 0)
     if (
         streak >= GAP_STREAK_ALERT
         and after.get("want_record")
@@ -512,6 +497,7 @@ def _ensure_tape_body(
                 ),
                 dedupe_key="tape_gap",
                 force=False,
+                channels="email",
                 root=root,
             )
             alerted = True
@@ -519,35 +505,45 @@ def _ensure_tape_body(
             _save_state(state, root)
         except Exception as exc:  # noqa: BLE001
             after["notify_error"] = str(exc)
+    # "Not on the glass" is not a missed channel. The walk emails after 15
+    # minutes of actually failing to find the row. Do not mail that from here.
+    if streak == 0 and prev_alerted_streak:
+        state["last_alerted_streak"] = 0
+        _save_state(state, root)
     if (
-        sched_streak >= SCHEDULE_FAIL_STREAK_ALERT
+        audio_streak >= AUDIO_GAP_STREAK_ALERT
         and after.get("want_record")
-        and sched_streak != prev_alerted_sched
-        and int(after.get("schedule_unmet") or 0) > 0
+        and audio_streak != prev_alerted_audio
     ):
+        quiet = [
+            str(r.get("instance_id") or "")
+            for r in (after.get("instances") or [])
+            if r.get("live") and r.get("audio_ok") is False
+        ]
         try:
             from .notify import notify
 
             notify(
                 "tape_gap",
                 detail=(
-                    f"schedule unmet on {after.get('schedule_unmet')} seat(s) "
-                    f"for {sched_streak}m (board channel not on glass)"
+                    f"audio not recording for {audio_streak} minutes on "
+                    + ", ".join(quiet or ["a live player"])
                 ),
-                dedupe_key="schedule_unmet",
+                dedupe_key="audio_gap",
                 force=False,
+                channels="email",
                 root=root,
             )
             alerted = True
-            state["last_alerted_schedule_streak"] = sched_streak
+            state["last_alerted_audio_streak"] = audio_streak
             _save_state(state, root)
         except Exception as exc:  # noqa: BLE001
-            after["notify_schedule_error"] = str(exc)
-    if streak == 0 and prev_alerted_streak:
-        state["last_alerted_streak"] = 0
-        _save_state(state, root)
+            after["notify_audio_error"] = str(exc)
     if sched_streak == 0 and prev_alerted_sched:
         state["last_alerted_schedule_streak"] = 0
+        _save_state(state, root)
+    if audio_streak == 0 and prev_alerted_audio:
+        state["last_alerted_audio_streak"] = 0
         _save_state(state, root)
 
     board = {

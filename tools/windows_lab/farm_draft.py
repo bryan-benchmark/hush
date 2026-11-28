@@ -132,12 +132,50 @@ GUIDE_CAPTION_HINT = re.compile(
     r")",
     re.I,
 )
+# BlueStacks emulator upsell overlays (Prime gift-box promo). Not TV ads — junk.
+EMULATOR_JUNK_CAPTION_HINT = re.compile(
+    r"("
+    r"bluestacks\s*prime|"
+    r"promotional advertisement for\s*bluestacks|"
+    r"claim your discount|"
+    r"\$3\.99 for first"
+    r")",
+    re.I,
+)
+# Capture lag / freeze stills that keep reappearing in Verdict (same frame for many seconds).
+LAG_STUCK_CAPTION_HINT = re.compile(
+    r"("
+    r"pants on fire|"
+    r"urns on fire|"  # truncated VL: "(P)ants on fire"
+    r"cbs mornings.{0,80}(pants|fire|truth-?o-?meter)|"
+    r"truth-?o-?meter"
+    r")",
+    re.I,
+)
 
 
 def vision_caption_is_guide(text: str | None) -> bool:
     """True when the VL caption describes guide/UI chrome (not program, not an ad)."""
     return bool(text and GUIDE_CAPTION_HINT.search(str(text)))
 
+
+def vision_caption_is_emulator_junk(text: str | None) -> bool:
+    """True for BlueStacks Prime / emulator promo overlays (drop, not mute)."""
+    return bool(text and EMULATOR_JUNK_CAPTION_HINT.search(str(text)))
+
+
+def vision_caption_is_lag_stuck(text: str | None) -> bool:
+    """True for known lag-frozen junk stills (e.g. Pants on Fire stuck frame)."""
+    return bool(text and LAG_STUCK_CAPTION_HINT.search(str(text)))
+
+
+def vision_caption_is_drop_junk(text: str | None) -> bool:
+    """Guide chrome, emulator promo, or lag-stuck junk — leave the muter train."""
+    return (
+        vision_caption_is_guide(text)
+        or vision_caption_is_emulator_junk(text)
+        or vision_caption_is_lag_stuck(text)
+    )
 
 def _trust_gate(root: Path | None = None) -> dict[str, Any]:
     path = farm_label_dir(root) / "trust_gate.json"
