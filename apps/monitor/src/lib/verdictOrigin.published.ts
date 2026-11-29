@@ -4,4 +4,4 @@
  * (preferred over the stale OHUSH_VERDICT_ORIGIN secret).
  */
 export const PUBLISHED_VERDICT_ORIGIN =
-  "https://scholarship-straight-conscious-ferrari.trycloudflare.com";
+  "https://wax-murphy-declare-nec.trycloudflare.com";
