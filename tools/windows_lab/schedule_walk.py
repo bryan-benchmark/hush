@@ -65,6 +65,16 @@ def _save_holds(root: Path, state: dict[str, Any]) -> None:
     path.write_text(json.dumps(state, indent=2), encoding="utf-8")
 
 
+def clear_playback_hold(instance_id: str, *, root: Path) -> bool:
+    """Drop one player's settled-picture mark after that player itself is gone."""
+    state = _load_holds(root)
+    if instance_id not in state:
+        return False
+    state.pop(instance_id, None)
+    _save_holds(root, state)
+    return True
+
+
 def note_playback_hold(
     instance_id: str,
     channel_id: str,

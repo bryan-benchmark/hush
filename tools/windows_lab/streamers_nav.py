@@ -1672,6 +1672,36 @@ def _rail_chrome_visible(texts: list[str]) -> bool:
     )
 
 
+def _norm_parent(name: str) -> str:
+    return re.sub(r"\s+SECTION$", "", re.sub(r"\s+", " ", name.strip()), flags=re.I).upper()
+
+
+def rail_scroll_direction(visible: list[str], target: str, order: list[str]) -> str:
+    """Which way the parent column should move.
+
+    ``order`` is the rail from top to bottom, the list collected from the guide.
+    A target above the names on screen scrolls up. A target below them scrolls
+    down. ``here`` means those names already span the target. ``top`` means
+    the rows on screen are not in that list, so the search starts over at the top.
+    """
+    if not order or not str(target or "").strip():
+        return "top"
+    index = {_norm_parent(name): i for i, name in enumerate(order)}
+    want_i = index.get(_norm_parent(target))
+    if want_i is None:
+        return "top"
+    spots = [index[_norm_parent(name)] for name in visible if _norm_parent(name) in index]
+    if not spots:
+        return "top"
+    if want_i in spots:
+        return "here"
+    if want_i < min(spots):
+        return "up"
+    if want_i > max(spots):
+        return "down"
+    return "here"
+
+
 def scroll_left_rail_for_label(
     instance: dict[str, Any],
     *,
@@ -1680,30 +1710,23 @@ def scroll_left_rail_for_label(
     tag: str = "rail",
     max_swipes: int = 28,
 ) -> dict[str, Any]:
-    """Scroll the *left group rail* until ``label`` (e.g. US SPORTS) is in the dump.
+    """Scroll the left parent column until ``label`` is on screen.
 
-    NFL packs sit above US *; Entertainment is a sibling — must land on Sports.
-    Dumping every swipe is too slow (~30s/dump when uiautomator is sick) — swipe
-    in bursts, then dump once.
+    The column order is the collected parent list, top to bottom. Names above
+    the rows on screen are reached by scrolling up. Names below them scroll
+    down. A name that is not in that list is sought from the top. The swipe
+    stays on the parent column (x 307). x 580 moves the channel grid.
     """
     probe.mkdir(parents=True, exist_ok=True)
-    # US-section labels sit near x 580. After one Back from a channel pack
-    # the left menu is near x 300, and x 580 scrolls the channel rows.
-    swipe_x = {"v": "580"}
-
-    def _aim(texts_l: list[str]) -> None:
-        swipe_x["v"] = "300" if channel_pack_open(texts_l) else "580"
 
     def _swipe_down(n: int = 1) -> None:
         for _ in range(n):
-            x = swipe_x["v"]
-            adb(instance, ["shell", "input", "swipe", x, "720", x, "280", "240"])
+            adb(instance, ["shell", "input", "swipe", "307", "720", "307", "280", "240"])
             time.sleep(0.12)
 
     def _swipe_up(n: int = 1) -> None:
         for _ in range(n):
-            x = swipe_x["v"]
-            adb(instance, ["shell", "input", "swipe", x, "280", x, "720", "240"])
+            adb(instance, ["shell", "input", "swipe", "307", "280", "307", "720", "240"])
             time.sleep(0.12)
 
     from .ui_dump import DUMP_FAILED_MARKER, circuit_is_open, dump_meta_from_ui, is_dump_failed_ui
@@ -1736,7 +1759,6 @@ def scroll_left_rail_for_label(
     # Cheap peek — if dump is dead, abort (do not blind-swipe the rail).
     ui = _dump("peek")
     texts = _texts(ui)
-    _aim(texts)
     dead_streak = 0
     if _dead(ui, texts):
         return {
@@ -1769,76 +1791,86 @@ def scroll_left_rail_for_label(
                 "via": "centered_clip",
                 "dump_ok": True,
             }
-    if not _rail_chrome_visible(texts):
-        atom_back(instance)
-        time.sleep(0.55)
-        # Past NFL packs toward US * — Entertainment is a sibling, Sports is the target.
-        _swipe_down(6)
-        ui = _dump("after_burst")
+    from .guide_catalog import _rail_labels, load_groups
+
+    def _parents(ui_el: ET.Element, texts_l: list[str]) -> list[str]:
+        del texts_l
+        return _rail_labels(ui_el)
+
+    def _on_target(ui_el: ET.Element, texts_l: list[str]) -> bool:
+        for candidate in (label, f"{label} SECTION"):
+            if candidate not in texts_l:
+                continue
+            xy = _section_label_xy(ui_el, candidate)
+            if xy is not None and xy[2] >= 100:
+                return True
+        return False
+
+    order = load_groups()
+    way = rail_scroll_direction(_parents(ui, texts), label, order)
+    # Unknown rows: walk up to the top of the column, then down from there.
+    from_top = way == "top"
+    if way in {"top", "here"}:
+        way = "up"
+    total = 0
+    stuck = 0
+    flipped = False
+    last_sig: tuple[str, ...] | None = None
+    while total < max_swipes:
+        if way == "up":
+            _swipe_up(1)
+        else:
+            _swipe_down(1)
+        total += 1
+        ui = _dump(f"{way}_{total}")
         texts = _texts(ui)
-        if _dead(ui, texts):
-            return {
-                "ok": False,
-                "ui": ui,
-                "texts": texts,
-                "swipes": 6,
-                "via": "dump_dead",
-                "error": "dump_dead",
-                "dump_ok": False,
-                "head": texts[:24],
-            }
-        if label in texts:
+        if _dead(ui, texts) or not texts:
+            dead_streak += 1
+            if dead_streak >= 2:
+                return {
+                    "ok": False,
+                    "ui": ui,
+                    "texts": texts,
+                    "swipes": total,
+                    "via": "dump_dead",
+                    "error": "dump_dead_consecutive",
+                    "dump_ok": False,
+                    "dump_reason": dump_meta_from_ui(ui).get("dump_reason"),
+                    "head": texts[:24],
+                }
+            continue
+        dead_streak = 0
+        if _on_target(ui, texts):
             return {
                 "ok": True,
                 "ui": ui,
                 "texts": texts,
-                "swipes": 6,
-                "via": "burst_down",
+                "swipes": total,
+                "via": f"scroll_{way}",
                 "dump_ok": True,
             }
-
-    total = 0
-    for direction, budget in (("down", max_swipes), ("up", max(8, max_swipes // 2))):
-        while total < budget:
-            n = min(5, budget - total)
-            if direction == "down":
-                _swipe_down(n)
-            else:
-                _swipe_up(n)
-            total += n
-            ui = _dump(f"{direction}_{total}")
-            texts = _texts(ui)
-            if _dead(ui, texts) or not texts:
-                dead_streak += 1
-                if dead_streak >= 2:
-                    return {
-                        "ok": False,
-                        "ui": ui,
-                        "texts": texts,
-                        "swipes": total,
-                        "via": "dump_dead",
-                        "error": "dump_dead_consecutive",
-                        "dump_ok": False,
-                        "dump_reason": dump_meta_from_ui(ui).get("dump_reason"),
-                        "head": texts[:24],
-                    }
+        parents = _parents(ui, texts)
+        sig = tuple(parents)
+        if sig == last_sig:
+            stuck += 1
+        else:
+            stuck = 0
+            last_sig = sig
+        if stuck >= 2:
+            if from_top and way == "up":
+                way = "down"
+                from_top = False
+                stuck = 0
                 continue
-            dead_streak = 0
-            _aim(texts)
-            if label in texts:
-                return {
-                    "ok": True,
-                    "ui": ui,
-                    "texts": texts,
-                    "swipes": total,
-                    "via": f"scroll_{direction}",
-                    "dump_ok": True,
-                }
-            # Stop this direction when we overshoot past Sports into ABC/CBS locals.
-            if direction == "down" and any(
-                t in texts for t in ("US ABC SECTION", "US CBS SECTION", "US NBC SECTION")
-            ) and label not in texts:
-                break
+            if not flipped:
+                way = "down" if way == "up" else "up"
+                flipped = True
+                stuck = 0
+                continue
+            break
+        fresh = rail_scroll_direction(parents, label, order)
+        if fresh in {"up", "down"} and not from_top:
+            way = fresh
     return {
         "ok": label in texts,
         "ui": ui,
@@ -2076,13 +2108,17 @@ def _center_rail_label(
         if xy is None:
             return ui
         cx, cy, y1 = xy
-        if 140 <= y1 <= 620 and 400 <= cx <= 760:
+        # Parent names sit in the left column (center about x 307). A label
+        # already in that band is tappable. Swiping x 580 moves the channel grid.
+        if 140 <= y1 <= 620 and 90 <= cx <= 520:
+            return ui
+        if cx > 520:
             return ui
         if y1 < 140:
             # Label under top chrome — pull content down (finger up→down).
-            adb(instance, ["shell", "input", "swipe", "580", "280", "580", "620", "260"])
+            adb(instance, ["shell", "input", "swipe", "307", "280", "307", "620", "260"])
         else:
-            adb(instance, ["shell", "input", "swipe", "580", "620", "580", "280", "260"])
+            adb(instance, ["shell", "input", "swipe", "307", "620", "307", "280", "260"])
         time.sleep(0.35)
         ui = _dump_ui_soft(instance, probe / f"{step:02d}_center_rail_{i}.xml")
     return ui

@@ -570,10 +570,34 @@ def _ensure_adb(instance_id: str, *, root: Path) -> dict[str, Any]:
 
 
 def _ensure_engine_adb(instance_id: str, *, root: Path) -> dict[str, Any]:
-    """ADB dead → launch BlueStacks once, then re-probe (desk is not the only boot)."""
+    """ADB dead → launch BlueStacks once, then re-probe (desk is not the only boot).
+
+    A player whose window and ADB port are both gone is booted here, before
+    the channel walk. A stuck ``starting_`` capture is released first so the
+    launch is not refused. A tape that is still capturing is not stopped, and
+    a second boot waits out the cooldown instead of powering the box again.
+    """
     adb_st = _ensure_adb(instance_id, root=root)
     if adb_st.get("ok"):
         return {**adb_st, "launched": False}
+    engine = "unknown"
+    try:
+        from .engine_boot import boot_dead_player
+
+        boot = boot_dead_player(instance_id, root=root)
+        engine = str(boot.get("action") or "unknown")
+    except Exception as exc:  # noqa: BLE001
+        boot = {"action": "unknown", "error": str(exc)}
+        engine = "unknown"
+    if engine in {"leave_tape", "cooldown"}:
+        return {
+            **adb_st,
+            "ok": False,
+            "ready": False,
+            "launched": False,
+            "engine": engine,
+            "error": engine,
+        }
     try:
         from .instances import get_instance, launch_bluestacks, wait_for_adb
 
@@ -584,6 +608,7 @@ def _ensure_engine_adb(instance_id: str, *, root: Path) -> dict[str, Any]:
             "ok": ready,
             "ready": ready,
             "launched": True,
+            "engine": engine,
             "launch": launched,
             "connect": adb_st.get("connect"),
             "error": None if ready else (adb_st.get("error") or "adb_dead_after_launch"),
@@ -593,6 +618,7 @@ def _ensure_engine_adb(instance_id: str, *, root: Path) -> dict[str, Any]:
             **adb_st,
             "ok": False,
             "launched": False,
+            "engine": engine,
             "launch_error": str(exc),
         }
 
@@ -1323,7 +1349,7 @@ def reconcile_seat(
                 "step": "adb",
                 **{
                     k: adb_st.get(k)
-                    for k in ("ok", "ready", "error", "launched", "launch_error")
+                    for k in ("ok", "ready", "error", "launched", "launch_error", "engine")
                     if adb_st.get(k) is not None
                 },
             }
