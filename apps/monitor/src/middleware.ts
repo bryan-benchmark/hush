@@ -43,7 +43,8 @@ export function middleware(request: NextRequest) {
       path === "/recording-schedule" ||
       path === "/api/schedule" ||
       path === "/status" ||
-      path.startsWith("/api/lab-status");
+      path.startsWith("/api/lab-status") ||
+      path.startsWith("/api/lab-board");
     if (farmPath) {
       if (path === "/farm/enter" || path === "/api/farm/enter") {
         return NextResponse.next();
@@ -51,8 +52,9 @@ export function middleware(request: NextRequest) {
       const code = farmCode();
       const cookie = request.cookies.get(FARM_COOKIE)?.value || "";
       if (code && sameFarmCode(cookie, code)) {
-        // Keep the URL as /dashboard; serve via the lab tunnel proxy under /verdict.
-        if (path === "/dashboard" || path === "/dashboard.html" || path === "/overnight") {
+        // /dashboard is the App Hosting page that reads lab_board/current.
+        // /overnight still reaches the lab viewer until that page moves too.
+        if (path === "/overnight") {
           const rewrite = request.nextUrl.clone();
           rewrite.pathname = "/verdict/dashboard";
           return NextResponse.rewrite(rewrite);
@@ -139,7 +141,8 @@ export function middleware(request: NextRequest) {
     path === "/recording-schedule" ||
     path === "/api/schedule" ||
     path.startsWith("/status") ||
-    path.startsWith("/api/lab-status")
+    path.startsWith("/api/lab-status") ||
+    path.startsWith("/api/lab-board")
   ) {
     enter.searchParams.set(
       "next",

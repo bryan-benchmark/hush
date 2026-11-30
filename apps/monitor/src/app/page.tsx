@@ -9,6 +9,8 @@ export default function Home() {
         <h1 className="identity-ask">The lab records the television. The morning queue is what still disagrees.</h1>
       </header>
       <nav className="identity-choices" aria-label="Lab">
+        <Link href="/dashboard">Dashboard</Link>
+        <p className="identity-note">How many tapes are labeled, and how many are still waiting.</p>
         <Link href="/schedule">Schedule</Link>
         <p className="identity-note">What the two players are supposed to be on, half hour by half hour.</p>
         <Link href="/verdict">Verdict</Link>

@@ -471,6 +471,12 @@ def write_overnight_board(root: Path | None = None) -> dict[str, Any]:
         ]
     )
     (label / BOARD_MD).write_text("\n".join(lines), encoding="utf-8")
+    try:
+        from .lab_board import publish_lab_board
+
+        publish_lab_board(root, board=payload)
+    except Exception:
+        pass
     return payload
 
 
