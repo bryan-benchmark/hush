@@ -60,7 +60,7 @@ export default function FleetPage() {
         padding: "2rem clamp(1rem, 4vw, 3rem)",
         background: "linear-gradient(160deg, #0b1220 0%, #152238 45%, #1a1a14 100%)",
         color: "#f1f3f5",
-        fontFamily: '"IBM Plex Sans", "Segoe UI", sans-serif",
+        fontFamily: '"IBM Plex Sans", "Segoe UI", sans-serif',
       }}
     >
       <header style={{ marginBottom: "2rem", maxWidth: 1100 }}>
