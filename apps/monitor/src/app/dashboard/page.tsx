@@ -72,9 +72,7 @@ export default function DashboardPage() {
         <h1 style={{ fontFamily: '"IBM Plex Serif", Georgia, serif', fontSize: "clamp(2rem, 4vw, 3rem)", margin: "0.2em 0" }}>
           Tapes
         </h1>
-        <p style={{ opacity: 0.8 }}>
-          Written by the lab into Firestore. This page and the machine read the same record.
-        </p>
+        <p style={{ opacity: 0.8 }}>The lab writes this record. This page reads it.</p>
         <p style={{ fontSize: 13, opacity: 0.55 }}>
           {board?.updated_utc ? `Lab wrote ${board.updated_utc}` : err || "Loading…"}
         </p>
@@ -104,8 +102,7 @@ export default function DashboardPage() {
       </section>
 
       <section style={{ maxWidth: 720, opacity: 0.9, lineHeight: 1.5 }}>
-        {board?.capacity_plain ? <p>{board.capacity_plain}</p> : null}
-        {job.phase ? (
+        {job.phase && job.phase !== "idle" ? (
           <p>
             Labeling {job.session || "a tape"} · {job.phase}
             {job.updated_utc ? ` · ${job.updated_utc}` : ""}
