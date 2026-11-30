@@ -1,3 +1,5 @@
+import Link from "next/link";
+
 export default function Home() {
   return (
     <main className="shell identity-shell">
@@ -7,11 +9,11 @@ export default function Home() {
         <h1 className="identity-ask">The lab records the television. The morning queue is what still disagrees.</h1>
       </header>
       <nav className="identity-choices" aria-label="Lab">
-        <a href="/schedule">Schedule</a>
+        <Link href="/schedule">Schedule</Link>
         <p className="identity-note">What the two players are supposed to be on, half hour by half hour.</p>
-        <a href="/verdict">Verdict</a>
+        <Link href="/verdict">Verdict</Link>
         <p className="identity-note">The clips that finished the machines and still need a person.</p>
-        <a href="/farm">Farm</a>
+        <Link href="/farm">Farm</Link>
         <p className="identity-note">The labeling desk. Same password as the schedule and the verdict.</p>
       </nav>
     </main>
