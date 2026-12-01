@@ -14,7 +14,7 @@ export default function Home() {
         <Link href="/schedule">Schedule</Link>
         <p className="identity-note">What the two players are supposed to be on, half hour by half hour.</p>
         <Link href="/verdict">Verdict</Link>
-        <p className="identity-note">The clips that finished the machines and still need a person.</p>
+        <p className="identity-note">Hear the stretch, see the frames, and mark keep, mute, or drop. Everyone shares the same list.</p>
         <Link href="/farm">Farm</Link>
         <p className="identity-note">The labeling desk. Same password as the schedule and the verdict.</p>
       </nav>

@@ -88,6 +88,7 @@ def main(argv: list[str] | None = None) -> int:
         #   record | label | human | status | orchestrate → farm_orchestrate
         #   loop → farm_loop (scheduled autonomy)
         #   tick | backlog → farm_worker
+        #   verdict-cloud → verdict stretches for ohush.co/verdict
         #   cloud-sync → farm_cloud_sync (push help clips to ohush.co GCS)
         #   import → farm_import (authorized_sources → farm takes)
         #   plan | board | prepare | … → coverage_farm
@@ -109,6 +110,10 @@ def main(argv: list[str] | None = None) -> int:
             from .farm_worker import main as m
 
             return m(rest)
+        if head in {"verdict-cloud", "verdict_cloud"}:
+            from .verdict_cloud import main as m
+
+            return m(rest[1:])
         if head in {"cloud-sync", "sync-cloud"}:
             from .farm_cloud_sync import main as m
 

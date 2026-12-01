@@ -29,6 +29,7 @@ export function middleware(request: NextRequest) {
       path === "/farm" ||
       path.startsWith("/farm/") ||
       path.startsWith("/api/farm") ||
+      path.startsWith("/api/verdict-") ||
       path === "/fleet" ||
       path.startsWith("/fleet/") ||
       path.startsWith("/api/fleet") ||
@@ -84,8 +85,10 @@ export function middleware(request: NextRequest) {
       enter.pathname = "/farm/enter";
       enter.search = "";
       const next =
-        path.startsWith("/api/farm") || path.startsWith("/api/lab-status")
-          ? "/status"
+        path.startsWith("/api/verdict-")
+          ? "/verdict"
+          : path.startsWith("/api/farm") || path.startsWith("/api/lab-status")
+            ? "/status"
           : path === "/fleet" || path.startsWith("/fleet/") || path.startsWith("/api/fleet")
             ? "/fleet"
             : path === "/dashboard" ||
@@ -130,6 +133,7 @@ export function middleware(request: NextRequest) {
     path.startsWith("/crowd") ||
     path.startsWith("/farm") ||
     path.startsWith("/api/farm") ||
+    path.startsWith("/api/verdict-") ||
     path.startsWith("/fleet") ||
     path.startsWith("/api/fleet") ||
     path.startsWith("/verdict") ||
@@ -146,8 +150,10 @@ export function middleware(request: NextRequest) {
   ) {
     enter.searchParams.set(
       "next",
-      path.startsWith("/api/farm") || path.startsWith("/api/lab-status")
-        ? "/status"
+      path.startsWith("/api/verdict-")
+        ? "/verdict"
+        : path.startsWith("/api/farm") || path.startsWith("/api/lab-status")
+          ? "/status"
         : path === "/fleet" || path.startsWith("/fleet/") || path.startsWith("/api/fleet")
           ? "/fleet"
           : path === "/dashboard" ||

@@ -729,6 +729,8 @@ def _save_human_frames(
     t0: float | None = None,
     t1: float | None = None,
     done: bool | None = None,
+    by: str | None = None,
+    mark: str | None = None,
 ) -> dict:
     """Update per-second human marks for a session.
 
@@ -792,6 +794,10 @@ def _save_human_frames(
                     "t1": float(t1),
                     "utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                 }
+                if by:
+                    ep_done["by"] = str(by)[:40]
+                if mark in ALLOWED_HUMAN:
+                    ep_done["mark"] = mark
                 done_map[dk] = ep_done
             else:
                 done_map.pop(dk, None)
