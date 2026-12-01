@@ -1,0 +1,1303 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"/>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<meta name="mobile-web-app-capable" content="yes"/>
+<title>Episode triage</title>
+<style>
+  :root {
+    --bg: #e8eef2;
+    --ink: #12202b;
+    --muted: #5a6b78;
+    --panel: #f7fafc;
+    --line: #c5d2dc;
+    --ad: #c2410c;
+    --show: #0f766e;
+    --mute: #b91c1c;
+    --play: #1d4ed8;
+    --hi: #fef08a;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: "IBM Plex Sans", "Segoe UI", sans-serif;
+    background:
+      linear-gradient(180deg, #d7e4ec 0%, var(--bg) 220px),
+      var(--bg);
+    color: var(--ink);
+  }
+  header {
+    position: sticky; top: 0; z-index: 5;
+    background: rgba(231,238,242,.94);
+    border-bottom: 1px solid var(--line);
+    padding: 8px 14px;
+    backdrop-filter: blur(8px);
+    display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+  }
+  header .titles { min-width: 0; }
+  header h1 {
+    margin: 0;
+    font-family: "IBM Plex Sans", "Segoe UI", sans-serif;
+    font-size: 14px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+  }
+  header .sub { margin: 2px 0 0; color: var(--muted); font-size: 11px; }
+  header .right {
+    display: flex; align-items: flex-start; gap: 10px; flex-shrink: 0;
+  }
+  .btn-nav, .btn-next, .btn-done {
+    border: 1px solid var(--line); background: #fff; color: var(--ink);
+    border-radius: 8px; padding: 8px 14px; cursor: pointer;
+    font: inherit; font-weight: 700; font-size: 13px; white-space: nowrap;
+    display: inline-flex; align-items: center; gap: 4px;
+  }
+  .btn-nav:hover { border-color: var(--ink); }
+  .btn-done, .btn-next {
+    border-color: #0f766e; background: #0f766e; color: #fff;
+  }
+  .btn-done:hover, .btn-next:hover { background: #0d9488; border-color: #0d9488; }
+  .btn-nav:disabled, .btn-done:disabled, .btn-next:disabled { opacity: 0.45; cursor: default; }
+  .frame-nav { display: inline-flex; align-items: center; gap: 6px; }
+  .nav-link {
+    border: 1px solid var(--line); background: #fff; color: var(--ink);
+    border-radius: 6px; padding: 6px 10px; cursor: pointer;
+    font: inherit; font-weight: 700; font-size: 12px; white-space: nowrap;
+    text-decoration: none; display: inline-flex; align-items: center;
+  }
+  .nav-link:hover { border-color: #0f766e; color: #0f766e; }
+  .legend {
+    display: flex; flex-wrap: wrap; gap: 4px 10px;
+    justify-content: flex-end; max-width: 42vw;
+    margin: 0; font-size: 10px; color: var(--muted); line-height: 1.3;
+  }
+  .legend b { color: var(--ink); font-weight: 600; }
+  .swatch {
+    display: inline-block; width: 8px; height: 8px; border-radius: 2px;
+    margin-right: 3px; vertical-align: -1px;
+  }
+  .layout { display: grid; grid-template-columns: 260px 1fr; min-height: calc(100vh - 52px); padding-bottom: 72px; }
+  nav {
+    border-right: 1px solid var(--line);
+    background: rgba(247,250,252,.85);
+    overflow: auto;
+    padding: 8px;
+  }
+  .sess {
+    font-size: 10px; text-transform: uppercase; letter-spacing: .06em;
+    color: var(--muted); margin: 8px 4px 4px; font-weight: 600;
+  }
+  nav button {
+    display: block; width: 100%; text-align: left; margin: 0 0 6px;
+    border: 1px solid var(--line); background: var(--panel); color: var(--ink);
+    border-radius: 8px; padding: 7px 9px; cursor: pointer;
+  }
+  nav button:hover { border-color: #8aa0b0; }
+  nav button.active {
+    border-color: var(--ink); box-shadow: 0 0 0 1px var(--ink);
+  }
+  .pill {
+    display: inline-block; font-size: 10px; font-weight: 700;
+    padding: 2px 6px; border-radius: 4px; margin-bottom: 3px;
+  }
+  .pill.fix { background: #ffedd5; color: #9a3412; }
+  .pill.muter { background: #fee2e2; color: #991b1b; }
+  .pill.hang { background: #dbeafe; color: #1e40af; }
+  .pill.review { background: #e5e7eb; color: #374151; }
+  .pill.drop { background: #f3e8ff; color: #6b21a8; }
+  .nav-title { font-size: 12px; font-weight: 650; line-height: 1.25; }
+  .nav-meta { margin-top: 2px; font-size: 11px; color: var(--muted); }
+  main { padding: 10px 14px 32px; overflow: auto; }
+  .hero-title {
+    font-family: "IBM Plex Sans", "Segoe UI", sans-serif;
+    font-size: 18px; margin: 0 0 2px; letter-spacing: -0.02em; font-weight: 700;
+  }
+  .hero-do {
+    font-size: 12px; line-height: 1.35; margin: 0 0 8px; max-width: 72ch;
+  }
+  .meta-bar {
+    display: flex; flex-wrap: wrap; gap: 4px 12px;
+    margin: 2px 0 6px; font-size: 11px; color: var(--muted);
+  }
+  .meta-bar b { color: var(--ink); font-weight: 650; }
+  .strip-wrap {
+    background: var(--panel); border: 1px solid var(--line);
+    border-radius: 10px; padding: 8px;
+    display: flex; flex-direction: column;
+    min-height: 0;
+    max-height: calc(100vh - 220px);
+  }
+  .strip-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    margin: 0 0 6px; flex-shrink: 0;
+  }
+  .strip-label {
+    font-size: 11px; color: var(--muted); margin: 0; font-weight: 600;
+  }
+  .strip-clear {
+    border: 1px solid var(--line); background: #fff; color: var(--muted);
+    border-radius: 6px; padding: 3px 8px; cursor: pointer; font: inherit; font-size: 11px;
+  }
+  .strip-clear:hover { border-color: var(--ink); color: var(--ink); }
+  .strip {
+    display: flex; flex-direction: column; gap: 8px;
+    overflow-y: auto; overflow-x: hidden; padding: 2px 2px 8px;
+    scroll-snap-type: y proximity;
+    min-height: 0;
+  }
+  .card {
+    display: grid;
+    grid-template-columns: 200px minmax(180px, 1fr) 188px;
+    gap: 0;
+    align-items: stretch;
+    width: 100%;
+    max-width: 740px;
+    flex: 0 0 auto;
+    scroll-snap-align: start;
+    border: 1px solid var(--line); border-radius: 10px; overflow: hidden;
+    background: #fff; cursor: pointer; position: relative;
+  }
+  .card:hover { border-color: #8aa0b0; }
+  .card.selected { border-color: var(--ink); box-shadow: 0 0 0 1px var(--ink); }
+  .card.clash { box-shadow: inset 3px 0 0 #ca8a04; }
+  .card .thumb { position: relative; background: #111; }
+  .card .time {
+    position: absolute; top: 8px; left: 8px; z-index: 1;
+    background: rgba(18,32,43,.88); color: #fff;
+    font-size: 12px; font-weight: 700; padding: 3px 7px; border-radius: 5px;
+  }
+  .card .disagree-tag {
+    position: absolute; top: 8px; right: 8px; z-index: 1;
+    background: #ca8a04; color: #fff;
+    font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 4px;
+  }
+  .card img {
+    display: block; width: 200px; height: 112px; object-fit: cover; background: #111;
+    cursor: zoom-in;
+  }
+  .card .nostill {
+    width: 200px; height: 112px; display: flex; align-items: center; justify-content: center;
+    color: #888; background: #1a1a1a; font-size: 12px;
+  }
+  .lightbox {
+    position: fixed; inset: 0; z-index: 40;
+    display: none; align-items: center; justify-content: center;
+    background: rgba(10, 16, 22, .92); padding: 24px;
+  }
+  .lightbox.open { display: flex; }
+  .lightbox img {
+    max-width: min(96vw, 1600px);
+    max-height: 92vh;
+    width: auto; height: auto;
+    object-fit: contain;
+    border-radius: 4px;
+    box-shadow: 0 0 0 1px rgba(255,255,255,.12);
+  }
+  .lightbox .lb-close {
+    position: absolute; top: 14px; right: 14px; z-index: 2;
+    width: 44px; height: 44px; border-radius: 8px;
+    border: 1px solid rgba(255,255,255,.35); background: rgba(18,32,43,.9);
+    color: #fff; cursor: pointer; font: inherit; font-size: 22px; font-weight: 700;
+    line-height: 1; display: flex; align-items: center; justify-content: center;
+  }
+  .lightbox .lb-close:hover { background: #fff; color: #14212b; }
+  .lightbox .lb-meta {
+    position: absolute; left: 16px; bottom: 14px;
+    color: rgba(255,255,255,.75); font-size: 12px; font-weight: 600;
+  }
+  .card .body {
+    padding: 10px 12px;
+    display: flex; flex-direction: column; justify-content: center; gap: 6px;
+    border-left: 1px solid var(--line);
+    min-width: 0;
+  }
+  .card .you-col {
+    display: flex; flex-direction: column; align-items: stretch; justify-content: center;
+    gap: 6px; padding: 8px;
+    border-left: 1px solid var(--line);
+    background: #eef3f6;
+  }
+  .choice {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 6px;
+    width: 100%; height: 100%; min-height: 88px;
+  }
+  .pick {
+    cursor: pointer; border: 2px solid #8aa0b0; border-radius: 8px;
+    background: #fff; color: var(--muted);
+    font: inherit; font-weight: 800; font-size: 14px; letter-spacing: .02em;
+    text-transform: uppercase; padding: 8px 4px;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+    touch-action: manipulation; -webkit-tap-highlight-color: transparent;
+    user-select: none;
+  }
+  .pick.drop {
+    grid-column: 1 / -1;
+    flex-direction: row; gap: 6px; min-height: 34px; padding: 6px 8px;
+    font-size: 12px;
+  }
+  .pick.drop .ico { width: 14px; height: 14px; margin-bottom: 0; }
+  .pick .sub {
+    display: block; font-size: 10px; font-weight: 700; letter-spacing: .04em;
+    text-transform: uppercase; opacity: .7; margin-top: 1px;
+  }
+  .pick.drop .sub { margin-top: 0; }
+  .pick .ico { width: 18px; height: 18px; margin-bottom: 2px; }
+  .pick.show.on {
+    background: #ccfbf1; color: var(--show); border-color: #0f766e;
+  }
+  .pick.ad.on {
+    background: #ffedd5; color: var(--ad); border-color: #c2410c;
+  }
+  .pick.drop.on {
+    background: #e5e7eb; color: #374151; border-color: #4b5563;
+  }
+  .pick.prefill { border-style: dashed; }
+  .pick.on.prefill { border-style: dashed; }
+  .pick:hover { filter: brightness(0.98); }
+  .choice-hint {
+    font-size: 10px; font-weight: 700; color: var(--muted);
+    text-align: center; text-transform: uppercase; letter-spacing: .04em;
+  }
+  .choice-hint.yours { color: #0f766e; }
+  .action-bar {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 8;
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 10px 14px calc(10px + env(safe-area-inset-bottom, 0px));
+    background: rgba(255,255,255,.96); border-top: 1px solid var(--line);
+    backdrop-filter: blur(10px);
+  }
+  .action-bar .hint { margin: 0; font-size: 12px; color: var(--muted); line-height: 1.3; max-width: 40vw; }
+  .action-bar .frame-nav .btn-nav { min-width: 96px; padding: 12px 14px; font-size: 14px; }
+  .action-bar .btn-done { min-width: 120px; padding: 12px 18px; font-size: 15px; }
+  .signals {
+    display: flex; flex-wrap: wrap; gap: 5px;
+  }
+  .sig {
+    display: inline-flex; align-items: center; gap: 5px;
+    border: 1px solid var(--line); border-radius: 7px;
+    padding: 4px 7px; background: #f8fafc; min-width: 0;
+  }
+  .sig .lab {
+    font-size: 10px; font-weight: 700; color: var(--muted);
+    text-transform: uppercase; letter-spacing: .03em;
+  }
+  .ico {
+    width: 14px; height: 14px; flex: 0 0 auto;
+    display: inline-block; vertical-align: -2px;
+  }
+  .ico.lg { width: 18px; height: 18px; }
+  .mark {
+    display: inline-flex; align-items: center; gap: 5px;
+    font-weight: 700; font-size: 12px;
+    padding: 2px 7px; border-radius: 5px; line-height: 1.2;
+  }
+  .audit-key {
+    display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 8px;
+  }
+  .audit-key .ak {
+    display: inline-flex; align-items: center; gap: 5px;
+    border: 1px solid var(--line); background: #fff; border-radius: 999px;
+    padding: 4px 8px; font-size: 11px; font-weight: 700; color: var(--muted);
+  }
+  .audit-key .ak .hint { font-weight: 600; color: #8aa0b0; }
+  .empty-box {
+    color: var(--muted); padding: 28px 20px; text-align: center;
+    display: grid; gap: 12px; justify-items: center;
+  }
+  .empty-box .audit-key { justify-content: center; margin: 0; }
+  .mark.ad { background: #ffedd5; color: var(--ad); }
+  .mark.show { background: #ccfbf1; color: var(--show); }
+  .mark.mute { background: #fee2e2; color: var(--mute); }
+  .mark.play { background: #dbeafe; color: var(--play); }
+  .mark.unk { background: #e5e7eb; color: #4b5563; }
+  .pbar {
+    height: 5px; background: #e5e7eb; border-radius: 99px; overflow: hidden;
+  }
+  .pbar > span { display: block; height: 100%; background: var(--ad); }
+  .pbar-lab {
+    font-size: 10px; color: var(--muted); margin-top: 2px;
+  }
+  .listen {
+    margin: 0 0 10px;
+    background: #12202b;
+    color: #e8eef2;
+    border-radius: 8px;
+    padding: 8px 10px;
+  }
+  .listen audio { width: 100%; height: 32px; margin: 0; }
+  .listen .now {
+    margin-top: 4px; font-size: 12px; font-weight: 700; color: #fef08a;
+    font-variant-numeric: tabular-nums;
+  }
+  .card.playing {
+    border-color: #1d4ed8;
+    box-shadow: 0 0 0 2px #1d4ed8;
+  }
+  .card.cut-start { outline: 2px solid #1d4ed8; }
+  .nav-verdict {
+    margin-top: 6px; font-size: 11px; font-weight: 700; color: #0f766e;
+  }
+  .nav-verdict.pending { color: #9a3412; }
+  .empty { color: var(--muted); padding: 40px; }
+  .hdr-next { display: inline-flex; }
+  @media (max-width: 960px) {
+    header { flex-direction: column; gap: 6px; padding: 10px 12px; }
+    header .right { width: 100%; justify-content: space-between; }
+    .legend { max-width: none; display: none; }
+    .hdr-next { display: none; }
+    .layout { grid-template-columns: 1fr; padding-bottom: calc(88px + env(safe-area-inset-bottom, 0px)); }
+    nav {
+      display: flex; gap: 8px; overflow-x: auto; border-right: 0;
+      border-bottom: 1px solid var(--line); padding-bottom: 8px;
+      -webkit-overflow-scrolling: touch;
+    }
+    nav button { min-width: 160px; flex: 0 0 auto; padding: 10px; }
+    main { padding: 8px 10px 20px; }
+    .hero-title { font-size: 16px; }
+    .hero-do { display: none; }
+    .audit-key { display: none; }
+    .meta-bar { font-size: 10px; }
+    .listen { margin-bottom: 8px; }
+    .strip-wrap { max-height: none; border: 0; background: transparent; padding: 0; }
+    .strip-head { margin-bottom: 8px; }
+    .card {
+      grid-template-columns: 1fr;
+      max-width: none;
+    }
+    /* Label first on phone — thumb reach without scrolling past audits */
+    .card .you-col {
+      order: 1; border-left: 0; border-bottom: 1px solid var(--line);
+      min-height: 0; padding: 12px;
+      position: sticky; top: 52px; z-index: 3;
+      background: #eef3f6;
+    }
+    .card .thumb { order: 2; }
+    .card img, .card .nostill { width: 100%; height: min(42vw, 220px); }
+    .card .body { order: 3; border-left: 0; border-top: 1px solid var(--line); padding: 8px 10px; }
+    .card:not(.selected) .you-col { position: static; }
+    .card:not(.selected) .pick { min-height: 48px; font-size: 14px; }
+    .choice {
+      grid-template-columns: 1fr 1fr 1fr;
+      gap: 8px; min-height: 72px;
+    }
+    .pick {
+      font-size: 16px; min-height: 64px; padding: 10px 4px;
+      border-radius: 12px;
+    }
+    .pick.drop {
+      grid-column: auto; flex-direction: column; min-height: 64px; gap: 2px;
+    }
+    .pick .sub { font-size: 10px; }
+    .pick.drop .sub { margin-top: 1px; }
+    .choice-hint { margin-top: 4px; }
+    .action-bar {
+      padding: 10px 12px calc(10px + env(safe-area-inset-bottom, 0px));
+      gap: 8px;
+    }
+    .action-bar .hint { max-width: 36vw; font-size: 11px; line-height: 1.25; }
+    .action-bar .frame-nav { gap: 8px; flex: 1; justify-content: flex-end; }
+    .action-bar .frame-nav .btn-nav {
+      min-width: 0; flex: 1; max-width: 120px;
+      padding: 14px 12px; font-size: 15px; min-height: 48px;
+      touch-action: manipulation;
+    }
+    .action-bar .btn-done { display: none; }
+    .lightbox { padding: 12px; padding-top: 56px; }
+    .lightbox .lb-close {
+      top: calc(10px + env(safe-area-inset-top, 0px));
+      right: 10px; width: 48px; height: 48px; font-size: 26px;
+    }
+    .lightbox img { max-height: 85vh; }
+  }
+  @media (max-width: 420px) {
+    .action-bar .hint { display: none; }
+    .signals .sig .lab { display: none; }
+  }
+</style>
+<link rel="preconnect" href="https://fonts.googleapis.com"/>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;600;700&display=swap" rel="stylesheet"/>
+</head>
+<body>
+<header>
+  <div class="titles">
+    <h1>Verdict</h1>
+    <p class="sub" id="hdr">Loading…</p>
+  </div>
+  <div class="right">
+    <div class="legend">
+      <span><span class="swatch" style="background:#ffedd5"></span><b>Ad</b></span>
+      <span><span class="swatch" style="background:#ccfbf1"></span><b>Show</b></span>
+      <span><span class="swatch" style="background:#e5e7eb"></span><b>Drop</b></span>
+      <span><span class="swatch" style="background:#fee2e2"></span><b>Muted</b></span>
+      <span><span class="swatch" style="background:#dbeafe"></span><b>Playing</b></span>
+    </div>
+    <a class="nav-link" id="linkDash" href="/dashboard">Desk</a>
+    <a class="nav-link" id="linkSched" href="/schedule">Schedule</a>
+    <button type="button" class="btn-done hdr-next" id="btnDoneHdr" title="Finish this stretch and load the next one">Done</button>
+  </div>
+</header>
+<div class="layout">
+  <nav id="nav"></nav>
+  <main id="main"><div class="empty">Pick a stretch</div></main>
+</div>
+<div class="action-bar">
+  <p class="hint" id="actionHint">Show / Ad / Drop = one click · last frame auto-advances stretch</p>
+  <div class="frame-nav">
+    <button type="button" class="btn-nav" id="btnPrevFrame" title="Previous frame · on first frame, reopen last Done stretch">← Prev</button>
+    <button type="button" class="btn-nav" id="btnNextFrame" title="Next frame (no label)">Next →</button>
+    <button type="button" class="btn-done" id="btnDone" title="Skip leftovers using suggestions · usually not needed — labeling the last frame finishes the stretch">Done</button>
+  </div>
+</div>
+<div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="Still fullscreen" hidden>
+  <button type="button" class="lb-close" id="lbClose" title="Close" aria-label="Close">×</button>
+  <img id="lbImg" alt=""/>
+  <div class="lb-meta" id="lbMeta"></div>
+</div>
+<script>
+/** When served under ohush.co/verdict (or any /verdict mount), prefix API paths. */
+const BASE = (location.pathname === '/verdict' || location.pathname.startsWith('/verdict/'))
+  ? '/verdict' : '';
+function apiUrl(path) {
+  if (!path) return BASE || '/';
+  return BASE + (path.startsWith('/') ? path : '/' + path);
+}
+/** Tiny inline SVGs — same audit language as /dashboard. */
+function ico(name, cls) {
+  const c = cls ? ('ico ' + cls) : 'ico';
+  const paths = {
+    pic: '<rect x="3" y="5" width="14" height="11" rx="2"/><circle cx="12" cy="10.5" r="2.5"/><path d="M7 5l1.5-2h3L13 5"/>',
+    txt: '<path d="M4 5h12v9H9l-3 3v-3H4z"/><path d="M7 8h6M7 11h4"/>',
+    snd: '<path d="M3 10h2l3-3v10l-3-3H3z"/><path d="M12 8a4 4 0 010 8M14.5 6a7 7 0 010 12"/>',
+    lock: '<rect x="5" y="9" width="10" height="8" rx="1.5"/><path d="M8 9V7a2 2 0 014 0v2"/>',
+    show: '<circle cx="10" cy="10" r="6"/><path d="M7 10l2 2 4-4"/>',
+    ad: '<path d="M5 5l10 10M15 5L5 15"/><rect x="3.5" y="3.5" width="13" height="13" rx="2"/>',
+    drop: '<path d="M4 7h12M8 7V5h4v2M6 7l1 9h6l1-9"/>',
+    next: '<path d="M5 10h9M10 6l4 4-4 4"/>',
+    prev: '<path d="M15 10H6M10 6l-4 4 4 4"/>',
+    clock: '<circle cx="10" cy="10" r="7"/><path d="M10 6v4.5L13 12"/>',
+  };
+  const p = paths[name] || paths.pic;
+  return `<svg class="${c}" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
+}
+let DATA = null;
+let selected = null;
+let selectedFrame = 0;
+let HUMAN = {}; // session -> { tKey: keep|mute|drop }
+let HUMAN_CUTS = {}; // epKey -> { cut_t }
+let HUMAN_DONE = {}; // epKey -> { utc }
+/** Last Done stretches so ← Prev / Back can reopen and fix. */
+const RECENT_STRETCHES = [];
+const MAX_RECENT_STRETCHES = 16;
+
+const TAG = {
+  streamers_guide: { pill: 'drop', title: 'Guide chrome', short: 'Auto-drop · not train' },
+  boundary_late: { pill: 'fix', title: 'Label cut is late', short: 'Fix the gold cut' },
+  soft_gold_or_vision_ad: { pill: 'fix', title: 'Label may be soft', short: 'Check if this is really show' },
+  true_acoustic_fp: { pill: 'muter', title: 'Live muter false mute', short: 'Model muted real show' },
+  hangover: { pill: 'hang', title: 'Slow unmute', short: 'Stuck muted after ad' },
+  mixed_review: { pill: 'review', title: 'Needs a look', short: 'Mixed signals' },
+};
+const DO = {
+  drop_guide: 'Auto-drop guide chrome (not train)',
+  fix_gold_boundary: 'Fix the human label cut',
+  fix_gold_soft_ad: 'Relabel this as an ad',
+  keep_as_muter_hard_negative: 'Keep as a muter training miss',
+  controller_return_bug: 'Controller return lag (not a new ad)',
+  human_review: 'Human review',
+};
+function epKey(session, t0, t1) {
+  return `${session}|${Number(t0).toFixed(3)}|${Number(t1).toFixed(3)}`;
+}
+function currentEp() {
+  if (!selected) return null;
+  const [si, ei] = selected.split(':').map(Number);
+  const s = DATA.sessions[si];
+  const e = s.episodes[ei];
+  return { s, e, key: epKey(s.session, e.t0, e.t1) };
+}
+
+function shortSession(s) {
+  const m = String(s||'').match(/T(\d{4}Z)_(.+)$/);
+  if (!m) return s;
+  return m[2].replace(/_/g,' ') + ' · ' + m[1];
+}
+function look(v) {
+  const x = String(v||'').toLowerCase();
+  if (['ad','non_broadcast','paid_ad','show_promo','mute'].includes(x)) return {cls:'ad', text:'Ad'};
+  if (['program','broadcast','play','program_sports','program_studio'].includes(x)) return {cls:'show', text:'Show'};
+  if (!x || x === 'other' || x === 'empty' || x === 'mixed' || x === 'uncertain') return {cls:'unk', text:'Unclear'};
+  return {cls:'unk', text:x};
+}
+function act(v) {
+  if (v === 'cover') return {cls:'mute', text:'MUTED'};
+  if (v === 'play') return {cls:'play', text:'PLAYING'};
+  return {cls:'unk', text:'—'};
+}
+function gold(v) {
+  const L = look(v);
+  if (L.cls === 'ad') return {cls:'ad', text:'Gold: mute'};
+  if (L.cls === 'show') return {cls:'show', text:'Gold: keep'};
+  return {cls:'unk', text:'Gold: —'};
+}
+function humanLook(v, {prefill} = {}) {
+  if (v === 'mute') return {cls:'ad', text:'Ad', value:'mute', prefill: !!prefill};
+  if (v === 'keep') return {cls:'show', text:'Show', value:'keep', prefill: !!prefill};
+  if (v === 'drop') return {cls:'drop', text:'Drop', value:'drop', prefill: !!prefill};
+  return {cls:'unk', text:'—', value:null, prefill: false};
+}
+function choiceHtml(i, hd) {
+  const H = humanLook(hd.value, {prefill: hd.prefill});
+  const keepOn = H.value === 'keep' ? 'on' : '';
+  const muteOn = H.value === 'mute' ? 'on' : '';
+  const dropOn = H.value === 'drop' ? 'on' : '';
+  const pref = H.prefill ? 'prefill' : '';
+  const hint = H.value
+    ? (H.prefill ? 'suggested' : (H.value === 'drop' ? 'dropped · not train' : 'yours'))
+    : 'pick one';
+  const hintCls = (!H.prefill && H.value) ? 'yours' : '';
+  return `<div class="choice" data-choice-i="${i}">
+    <button type="button" class="pick show ${keepOn} ${keepOn?pref:''}" data-pick="keep" data-i="${i}" title="Show · one click (last frame finishes stretch)">
+      ${ico('show')}<span>Show</span><span class="sub">keep</span>
+    </button>
+    <button type="button" class="pick ad ${muteOn} ${muteOn?pref:''}" data-pick="mute" data-i="${i}" title="Ad · one click · double-click = cut starts here">
+      ${ico('ad')}<span>Ad</span><span class="sub">mute</span>
+    </button>
+    <button type="button" class="pick drop ${dropOn}" data-pick="drop" data-i="${i}" title="Drop junk/guide · one click">
+      ${ico('drop')}<span>Drop</span><span class="sub">junk</span>
+    </button>
+  </div>
+  <div class="choice-hint ${hintCls}">${hint}</div>`;
+}
+function goldAsHuman(gold) {
+  const L = look(gold);
+  if (L.cls === 'ad') return 'mute';
+  if (L.cls === 'show') return 'keep';
+  return null;
+}
+function humanAt(session, t) {
+  const m = HUMAN[session] || {};
+  for (const k of Object.keys(m)) {
+    if (Math.abs(Number(k) - Number(t)) < 1e-6) return m[k];
+  }
+  return null;
+}
+/** Saved You mark, else vision-guide drop, else gold prefill. */
+function humanDisplay(session, f) {
+  const saved = humanAt(session, f.t) || f.human || null;
+  if (saved) return { value: saved, prefill: false };
+  if (f.vision_guide) return { value: 'drop', prefill: true };
+  const pre = goldAsHuman(f.gold);
+  return { value: pre, prefill: !!pre };
+}
+function setHumanLocal(session, t, val) {
+  if (!HUMAN[session]) HUMAN[session] = {};
+  for (const k of Object.keys(HUMAN[session])) {
+    if (Math.abs(Number(k) - Number(t)) < 1e-6) delete HUMAN[session][k];
+  }
+  if (val) HUMAN[session][String(Number(t))] = val;
+}
+
+function isDone(session, t0, t1, e) {
+  const key = epKey(session, t0, t1);
+  return !!(HUMAN_DONE[key] || e?.human_done);
+}
+
+function queueItems() {
+  // Only the loaded chunk — keeps UI + server light
+  const items = [];
+  (DATA.sessions || []).forEach((s, si) => {
+    (s.episodes || []).forEach((e, ei) => {
+      if (e.in_chunk && !isDone(s.session, e.t0, e.t1, e)) {
+        items.push({ si, ei, s, e, id: `${si}:${ei}` });
+      }
+    });
+  });
+  return items;
+}
+
+function renderNav() {
+  const nav = document.getElementById('nav');
+  const bits = [];
+  let lastSess = null;
+  const queue = queueItems();
+  queue.forEach(({ si, ei, s, e, id }) => {
+    if (s.session !== lastSess) {
+      bits.push(`<div class="sess">${shortSession(s.session)}</div>`);
+      lastSess = s.session;
+    }
+    const meta = TAG[e.tag] || TAG.mixed_review;
+    const active = selected === id ? 'active' : '';
+    const vk = epKey(s.session, e.t0, e.t1);
+    const cut = HUMAN_CUTS[vk]?.cut_t ?? e.human_cut?.cut_t;
+    const vline = cut != null
+      ? `<div class="nav-verdict">Cut @ ${cut}s</div>`
+      : `<div class="nav-verdict pending">In queue</div>`;
+    bits.push(`<button class="${active}" data-id="${id}">
+      <div class="pill ${meta.pill}">${meta.title}</div>
+      <div class="nav-title">${Math.round(e.t0)}s → ${Math.round(e.t1)}s · ${Math.round(e.len_s)}s long</div>
+      <div class="nav-meta">${meta.short} · ${e.n_frames || 0} frames</div>
+      ${vline}
+    </button>`);
+  });
+  nav.innerHTML = bits.join('') || '<div class="empty">Queue empty — all stretches done</div>';
+  nav.querySelectorAll('button').forEach(btn => {
+    btn.onclick = () => { selected = btn.dataset.id; selectedFrame = 0; renderNav(); renderMain(); };
+  });
+  updateNavButtons();
+}
+
+function updateNavButtons() {
+  const cur = currentEp();
+  const frames = cur ? (cur.e.frames || []) : [];
+  const n = frames.length;
+  const done = !cur || isDone(cur.s.session, cur.e.t0, cur.e.t1, cur.e);
+  const canStretchBack = RECENT_STRETCHES.length > 0;
+  const onFirst = !cur || n < 1 || selectedFrame <= 0;
+  const prev = document.getElementById('btnPrevFrame');
+  const next = document.getElementById('btnNextFrame');
+  if (prev) {
+    if (!onFirst) {
+      prev.disabled = false;
+      prev.innerHTML = `${ico('prev')} Prev`;
+      prev.title = 'Previous frame';
+    } else if (canStretchBack) {
+      prev.disabled = false;
+      prev.innerHTML = `${ico('prev')} Back`;
+      prev.title = `Reopen last Done stretch (${RECENT_STRETCHES.length} saved)`;
+    } else {
+      prev.disabled = true;
+      prev.innerHTML = `${ico('prev')} Prev`;
+      prev.title = 'Previous frame';
+    }
+  }
+  if (next) {
+    next.disabled = !cur || n < 2 || selectedFrame >= n - 1;
+    next.innerHTML = `Next ${ico('next')}`;
+  }
+  ['btnDone', 'btnDoneHdr'].forEach(id => {
+    const btn = document.getElementById(id);
+    if (!btn) return;
+    btn.disabled = done;
+    btn.innerHTML = `${ico('next')} Done`;
+  });
+  const hint = document.getElementById('actionHint');
+  if (hint) {
+    const backNote = canStretchBack ? ` · Back×${RECENT_STRETCHES.length}` : '';
+    if (!cur) hint.textContent = canStretchBack ? `Queue empty · ← Back reopens last Done` : 'Queue empty';
+    else if (!n) hint.textContent = 'No frames in this stretch';
+    else if (n === 1) hint.innerHTML = `One frame · Show / Ad / Drop finishes + next stretch${backNote}`;
+    else hint.innerHTML = `Frame <b>${selectedFrame + 1}/${n}</b> · last pick auto-finishes stretch${backNote}`;
+  }
+}
+
+function auditKeyHtml() {
+  return `<div class="audit-key" aria-label="Audit channels">
+    <span class="ak">${ico('pic')} Pictures <span class="hint">vision</span></span>
+    <span class="ak">${ico('txt')} Transcript <span class="hint">ASR</span></span>
+    <span class="ak">${ico('snd')} Sound <span class="hint">muter</span></span>
+    <span class="ak">${ico('lock')} Auto-lock <span class="hint">≥2 agree</span></span>
+  </div>`;
+}
+function sigChip(kind, label, L) {
+  return `<div class="sig" title="${label}">
+    ${ico(kind)}<span class="lab">${label}</span><span class="mark ${L.cls}">${L.text}</span>
+  </div>`;
+}
+function renderMain() {
+  const main = document.getElementById('main');
+  if (!selected) {
+    main.innerHTML = `<div class="empty-box">
+      <div>Nothing in the queue — all stretches finished</div>
+      ${auditKeyHtml()}
+      <div style="font-size:12px;max-width:42ch;line-height:1.4">When a stretch lands, each frame shows these four audits side by side so you can scan agreement at a glance.</div>
+    </div>`;
+    updateNavButtons();
+    return;
+  }
+  const [si, ei] = selected.split(':').map(Number);
+  const s = DATA.sessions[si];
+  const e = s.episodes[ei];
+  const frames = e.frames || [];
+  const meta = TAG[e.tag] || TAG.mixed_review;
+  const doText = DO[e.action?.do] || e.action?.do || 'Review';
+  const cutT = e.human_cut?.cut_t;
+  const cards = frames.map((f, i) => {
+    const img = f.still_url
+      ? `<img class="still-zoom" src="${apiUrl(f.still_url)}" alt="${f.t}s" loading="lazy" data-full="${apiUrl(f.still_url)}" data-t="${f.t}" title="Click to enlarge"/>`
+      : `<div class="nostill">No still</div>`;
+    const V = look(f.vision_class || f.vision_bucket);
+    const A = look(f.asr_lex);
+    const M = act(f.action);
+    const G = gold(f.gold);
+    const hd = humanDisplay(s.session, f);
+    const pct = Math.max(0, Math.min(100, Math.round(100 * (f.p || 0))));
+    const isCut = cutT != null && Math.abs(Number(f.t) - Number(cutT)) < 1e-6;
+    return `<div class="card ${f.disagreement ? 'clash' : ''} ${i===selectedFrame?'selected':''} ${isCut?'cut-start':''}" data-i="${i}">
+      <div class="thumb">
+        <div class="time">${f.t}s</div>
+        ${f.disagreement ? '<div class="disagree-tag">disagree</div>' : ''}
+        ${img}
+      </div>
+      <div class="body">
+        <div class="signals">
+          ${sigChip('pic', 'Pictures', V)}
+          ${sigChip('txt', 'Transcript', A)}
+          ${sigChip('snd', 'Sound', M)}
+          ${sigChip('lock', 'Auto-lock', {cls: G.cls, text: G.text.replace('Gold: ','')})}
+        </div>
+        <div>
+          <div class="pbar" title="Sound / muter ad confidence ${pct}%"><span style="width:${pct}%"></span></div>
+          <div class="pbar-lab">${ico('snd')} Sound score ${pct}%</div>
+        </div>
+      </div>
+      <div class="you-col">
+        ${choiceHtml(i, hd)}
+      </div>
+    </div>`;
+  }).join('');
+
+  // pad=0 so audio t=0 is exactly episode t0 (frames line up 1:1)
+  const pad = 0;
+  const audioUrl = apiUrl(`/audio?session=${encodeURIComponent(s.session)}&t0=${e.t0}&t1=${e.t1}&pad=${pad}`);
+  main.innerHTML = `
+    <div class="pill ${meta.pill}">${meta.title}</div>
+    <h2 class="hero-title">${Math.round(e.t0)}s → ${Math.round(e.t1)}s</h2>
+    <div class="meta-bar">
+      <span>Take <b>${shortSession(s.session)}</b></span>
+      <span>Length <b>${Math.round(e.len_s)}s</b></span>
+      <span>Frames <b>${frames.length}</b></span>
+      <span>Patch <b>${e.action?.patch_id || 'none'}</b></span>
+    </div>
+    ${auditKeyHtml()}
+    <p class="hero-do"><b>Suggested:</b> ${doText}. ${e.action?.detail || ''}</p>
+    <div class="listen">
+      <audio id="epAudio" controls preload="auto" src="${audioUrl}"></audio>
+      <div class="now" id="audioNow">${ico('clock')} Take clock: ${Number(e.t0).toFixed(1)}s</div>
+    </div>
+    <div class="strip-wrap">
+      <div class="strip-head">
+        <p class="strip-label">${cutT != null ? (ico('ad') + ' Your cut @ ' + cutT + 's') : (ico('show') + ' / ' + ico('ad') + ' / Drop · dashed = suggested · double-tap Ad = cut')}</p>
+        <button type="button" class="strip-clear" id="btnClearHuman" title="Undo marks on this stretch (not Drop — Drop excludes junk from train)">Undo</button>
+      </div>
+      <div class="strip" id="strip">${cards}</div>
+    </div>
+  `;
+  updateNavButtons();
+  const audio = document.getElementById('epAudio');
+  const nowEl = document.getElementById('audioNow');
+  let syncFromAudio = false;
+
+  function frameIndexForTakeTime(takeT) {
+    if (!frames.length) return 0;
+    let best = 0;
+    let bestDist = Infinity;
+    for (let i = 0; i < frames.length; i++) {
+      const d = Math.abs(Number(frames[i].t) - takeT);
+      if (d < bestDist) { bestDist = d; best = i; }
+    }
+    return best;
+  }
+
+  function selectFrame(i, {seek, autoplay, scroll} = {}) {
+    if (!frames.length) return;
+    i = Math.max(0, Math.min(frames.length - 1, i));
+    selectedFrame = i;
+    main.querySelectorAll('.card').forEach(c => {
+      const on = Number(c.dataset.i) === selectedFrame;
+      c.classList.toggle('selected', on);
+      c.classList.toggle('playing', on);
+    });
+    if (scroll) {
+      const el = main.querySelector(`.card[data-i="${selectedFrame}"]`);
+      const strip = document.getElementById('strip');
+      if (el && strip) {
+        const er = el.getBoundingClientRect();
+        const sr = strip.getBoundingClientRect();
+        if (er.top < sr.top || er.bottom > sr.bottom) {
+          el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        }
+      }
+    }
+    if (seek && audio && !syncFromAudio) {
+      const rel = Math.max(0, Number(frames[i].t) - Number(e.t0) + pad);
+      try { audio.currentTime = rel; } catch (_) {}
+      if (autoplay) audio.play().catch(() => {});
+    }
+    if (nowEl && frames[selectedFrame]) {
+      const takeT = Number(frames[selectedFrame].t);
+      nowEl.textContent = `Take clock: ${takeT.toFixed(1)}s · frame ${selectedFrame + 1}/${frames.length}`;
+    }
+    updateNavButtons();
+  }
+  // Expose for bottom Prev/Next and 1-click label advance
+  window.__epSelectFrame = selectFrame;
+  window.__epFrameCount = frames.length;
+
+  function syncFramesFromAudio() {
+    if (!audio || !frames.length) return;
+    const takeT = Number(e.t0) - pad + audio.currentTime;
+    if (nowEl) nowEl.textContent = `Take clock: ${takeT.toFixed(1)}s`;
+    const i = frameIndexForTakeTime(takeT);
+    if (i === selectedFrame) {
+      main.querySelectorAll('.card').forEach(c => {
+        const on = Number(c.dataset.i) === selectedFrame;
+        c.classList.toggle('selected', on);
+        c.classList.toggle('playing', on);
+      });
+      return;
+    }
+    // Only auto-scroll while audio is playing — never jump the list on You flips/seeks
+    const shouldScroll = !audio.paused;
+    syncFromAudio = true;
+    selectFrame(i, {seek: false, scroll: shouldScroll});
+    syncFromAudio = false;
+  }
+
+  if (audio) {
+    audio.addEventListener('timeupdate', syncFramesFromAudio);
+    audio.addEventListener('seeked', syncFramesFromAudio);
+    audio.addEventListener('play', syncFramesFromAudio);
+  }
+  const clearBtn = document.getElementById('btnClearHuman');
+  if (clearBtn) clearBtn.onclick = () => clearHumanStretch();
+  main.querySelectorAll('.card').forEach(card => {
+    card.onclick = (ev) => {
+      if (ev.target && ev.target.closest && ev.target.closest('[data-pick], .still-zoom')) return;
+      selectFrame(Number(card.dataset.i), {seek: true, autoplay: false, scroll: false});
+    };
+  });
+  main.querySelectorAll('img.still-zoom').forEach(img => {
+    img.onclick = (ev) => {
+      ev.stopPropagation();
+      const i = Number(img.closest('.card')?.dataset?.i);
+      if (Number.isFinite(i)) selectFrame(i, {seek: true, autoplay: false, scroll: false});
+      openLightbox(img.dataset.full || img.src, img.dataset.t);
+    };
+  });
+  bindPickButtons(main, selectFrame);
+  selectFrame(selectedFrame || 0, {seek: false, scroll: false});
+}
+
+function openLightbox(src, t) {
+  const lb = document.getElementById('lightbox');
+  const im = document.getElementById('lbImg');
+  const meta = document.getElementById('lbMeta');
+  if (!lb || !im || !src) return;
+  im.src = src;
+  im.alt = (t != null ? (t + 's') : 'still');
+  if (meta) meta.textContent = t != null ? ('Take clock ' + Number(t).toFixed(1) + 's · Esc or × to close') : 'Esc or × to close';
+  lb.hidden = false;
+  lb.classList.add('open');
+}
+
+function closeLightbox() {
+  const lb = document.getElementById('lightbox');
+  const im = document.getElementById('lbImg');
+  if (!lb) return;
+  lb.classList.remove('open');
+  lb.hidden = true;
+  if (im) im.removeAttribute('src');
+}
+
+function bindPickButtons(root, selectFrameFn) {
+  let pickClickTimer = null;
+  (root || document).querySelectorAll('[data-pick]').forEach(btn => {
+    btn.onclick = (ev) => {
+      ev.stopPropagation();
+      const i = Number(btn.dataset.i);
+      const val = btn.dataset.pick;
+      if (selectFrameFn) selectFrameFn(i, {seek: false, autoplay: false, scroll: false});
+      if (pickClickTimer) clearTimeout(pickClickTimer);
+      // Short delay so double-click Ad can set cut without racing a +next advance
+      pickClickTimer = setTimeout(() => {
+        pickClickTimer = null;
+        setHumanChoice(i, val, {advance: true});
+      }, 180);
+    };
+    btn.ondblclick = (ev) => {
+      ev.stopPropagation();
+      ev.preventDefault();
+      if (pickClickTimer) { clearTimeout(pickClickTimer); pickClickTimer = null; }
+      const i = Number(btn.dataset.i);
+      const val = btn.dataset.pick;
+      if (selectFrameFn) selectFrameFn(i, {seek: false, autoplay: false, scroll: false});
+      // Ad double-click = cut starts here; stay on frame so you can see the cut
+      setHumanChoice(i, val, {advance: false}).then(() => {
+        if (val === 'mute') saveCutFromSelected();
+      });
+    };
+  });
+}
+
+function paintChoices(session, frames) {
+  frames.forEach((f, i) => {
+    const col = document.querySelector(`.card[data-i="${i}"] .you-col`);
+    if (!col) return;
+    col.innerHTML = choiceHtml(i, humanDisplay(session, f));
+    bindPickButtons(col, (idx, opts) => {
+      if (window.__epSelectFrame) window.__epSelectFrame(idx, opts || {});
+    });
+  });
+}
+
+function focusFrame(i, opts) {
+  if (typeof window.__epSelectFrame === 'function') {
+    window.__epSelectFrame(i, Object.assign({seek: true, scroll: true}, opts || {}));
+    return;
+  }
+  selectedFrame = i;
+  updateNavButtons();
+}
+
+function stepFrame(delta) {
+  const cur = currentEp();
+  if (delta < 0 && (!cur || selectedFrame <= 0)) {
+    if (RECENT_STRETCHES.length) reopenLastStretch();
+    return;
+  }
+  if (!cur) return;
+  const n = (cur.e.frames || []).length;
+  if (!n) return;
+  focusFrame(Math.max(0, Math.min(n - 1, selectedFrame + delta)));
+}
+
+function pushRecentStretch(cur, id) {
+  if (!cur) return;
+  const frames = (cur.e.frames || []).map(f => Object.assign({}, f));
+  RECENT_STRETCHES.push({
+    session: cur.s.session,
+    t0: cur.e.t0,
+    t1: cur.e.t1,
+    key: cur.key,
+    tag: cur.e.tag,
+    action: cur.e.action,
+    len_s: cur.e.len_s,
+    frames,
+  });
+  while (RECENT_STRETCHES.length > MAX_RECENT_STRETCHES) RECENT_STRETCHES.shift();
+}
+
+function ensureRecentInData(item) {
+  if (!DATA.sessions) DATA.sessions = [];
+  let si = DATA.sessions.findIndex(s => s.session === item.session);
+  if (si < 0) {
+    DATA.sessions.push({ session: item.session, episodes: [] });
+    si = DATA.sessions.length - 1;
+  }
+  const s = DATA.sessions[si];
+  if (!s.episodes) s.episodes = [];
+  let ei = s.episodes.findIndex(e =>
+    Math.abs(Number(e.t0) - Number(item.t0)) < 1e-6 &&
+    Math.abs(Number(e.t1) - Number(item.t1)) < 1e-6
+  );
+  const patch = {
+    t0: item.t0,
+    t1: item.t1,
+    len_s: item.len_s != null ? item.len_s : (Number(item.t1) - Number(item.t0)),
+    tag: item.tag || 'mixed_review',
+    action: item.action || { do: 'human_review' },
+    frames: item.frames || [],
+    n_frames: (item.frames || []).length,
+    in_chunk: true,
+    human_done: null,
+  };
+  if (ei < 0) {
+    s.episodes.push(patch);
+    ei = s.episodes.length - 1;
+  } else {
+    Object.assign(s.episodes[ei], patch);
+  }
+  return `${si}:${ei}`;
+}
+
+async function reopenLastStretch() {
+  const item = RECENT_STRETCHES.pop();
+  if (!item) return;
+  const prevBtn = document.getElementById('btnPrevFrame');
+  if (prevBtn) { prevBtn.disabled = true; prevBtn.textContent = 'Opening…'; }
+  try {
+    const res = await fetch(apiUrl('/api/human_frames'), {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        session: item.session,
+        t0: item.t0,
+        t1: item.t1,
+        done: false,
+      }),
+    });
+    const body = await res.json();
+    if (!res.ok || !body.ok) throw new Error(body.error || 'reopen failed');
+    if (body.done_map) HUMAN_DONE = body.done_map;
+    else delete HUMAN_DONE[item.key];
+    if (body.marks) HUMAN[item.session] = body.marks;
+    selected = ensureRecentInData(item);
+    selectedFrame = 0;
+    if (DATA.chunk) {
+      DATA.chunk.pending_total = (DATA.chunk.pending_total || 0) + 1;
+      DATA.chunk.done_total = Math.max(0, (DATA.chunk.done_total || 1) - 1);
+    }
+    updateHdr();
+    renderNav();
+    renderMain();
+  } catch (err) {
+    RECENT_STRETCHES.push(item);
+    updateNavButtons();
+    alert('Back failed: ' + err.message);
+  }
+}
+
+async function setHumanChoice(i, next, {advance} = {}) {
+  const cur = currentEp();
+  if (!cur) return;
+  const f = cur.e.frames[i];
+  if (!f || (next !== 'keep' && next !== 'mute' && next !== 'drop')) return;
+  const doAdvance = advance !== false;
+  // Lag freeze: one Drop on a stuck still should Drop every identical frame in the stretch.
+  const marks = {};
+  const targets = [i];
+  if (next === 'drop' && f.still_url) {
+    (cur.e.frames || []).forEach((fr, idx) => {
+      if (fr && fr.still_url && fr.still_url === f.still_url) targets.push(idx);
+    });
+  }
+  [...new Set(targets)].forEach((idx) => {
+    const fr = cur.e.frames[idx];
+    if (!fr) return;
+    setHumanLocal(cur.s.session, fr.t, next);
+    fr.human = next;
+    marks[String(fr.t)] = next;
+  });
+  paintChoices(cur.s.session, cur.e.frames);
+  try {
+    await fetch(apiUrl('/api/human_frames'), {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        session: cur.s.session,
+        marks,
+        t0: cur.e.t0,
+        t1: cur.e.t1,
+      }),
+    });
+  } catch (_) {}
+  if (doAdvance) {
+    const n = (cur.e.frames || []).length;
+    const allDropped = next === 'drop' && (cur.e.frames || []).every(fr => humanAt(cur.s.session, fr.t) === 'drop');
+    if (allDropped) {
+      await markStretchDone();
+    } else if (i + 1 < n) {
+      focusFrame(i + 1, {seek: true, scroll: true, autoplay: false});
+    } else {
+      // Last frame labeled → finish stretch and load next (no Done click).
+      await markStretchDone();
+    }
+  } else {
+    updateNavButtons();
+  }
+}
+
+function stripStatus(text) {
+  const el = document.querySelector('.strip-label');
+  if (el) el.textContent = text;
+}
+
+async function saveCutFromSelected() {
+  const cur = currentEp();
+  if (!cur) return;
+  const f = cur.e.frames[selectedFrame];
+  if (!f) return;
+  stripStatus('Saving cut…');
+  const times = cur.e.frames.map(x => x.t);
+  try {
+    const res = await fetch(apiUrl('/api/human_frames'), {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        session: cur.s.session,
+        cut_t: f.t,
+        stretch_times: times,
+        t0: cur.e.t0,
+        t1: cur.e.t1,
+      }),
+    });
+    const body = await res.json();
+    if (!res.ok || !body.ok) throw new Error(body.error || 'save failed');
+    HUMAN[cur.s.session] = body.marks || {};
+    cur.e.frames.forEach(fr => { fr.human = humanAt(cur.s.session, fr.t); });
+    cur.e.human_cut = { cut_t: f.t };
+    HUMAN_CUTS[cur.key] = { cut_t: f.t };
+    paintChoices(cur.s.session, cur.e.frames);
+    document.querySelectorAll('.card').forEach(c => {
+      const idx = Number(c.dataset.i);
+      const fr = cur.e.frames[idx];
+      c.classList.toggle('cut-start', fr && Math.abs(Number(fr.t) - Number(f.t)) < 1e-6);
+    });
+    stripStatus('Your cut @ ' + f.t + 's');
+    renderNav();
+  } catch (err) {
+    stripStatus('Cut save failed: ' + err.message);
+  }
+}
+
+async function clearHumanStretch() {
+  const cur = currentEp();
+  if (!cur) return;
+  const times = cur.e.frames.map(x => x.t);
+  try {
+    const res = await fetch(apiUrl('/api/human_frames'), {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        session: cur.s.session,
+        clear_times: times,
+        clear_cut: true,
+        t0: cur.e.t0,
+        t1: cur.e.t1,
+      }),
+    });
+    const body = await res.json();
+    if (!res.ok || !body.ok) throw new Error(body.error || 'clear failed');
+    HUMAN[cur.s.session] = body.marks || {};
+    cur.e.frames.forEach(fr => { fr.human = null; });
+    cur.e.human_cut = null;
+    delete HUMAN_CUTS[cur.key];
+    paintChoices(cur.s.session, cur.e.frames);
+    document.querySelectorAll('.card').forEach(c => c.classList.remove('cut-start'));
+    stripStatus('Choose Show / Ad / Drop · dashed = suggested · double-tap Ad = cut');
+    renderNav();
+  } catch (err) {
+    stripStatus('Clear failed: ' + err.message);
+  }
+}
+
+function selectNextInQueue() {
+  const q = queueItems();
+  if (!q.length) { selected = null; return; }
+  // prefer first item after current, else first
+  let idx = q.findIndex(x => x.id === selected);
+  if (idx >= 0 && idx + 1 < q.length) selected = q[idx + 1].id;
+  else selected = q[0].id;
+  selectedFrame = 0;
+}
+
+const CHUNK_SIZE = 16;
+
+function updateHdr() {
+  const c = DATA.chunk || {};
+  const nLeft = queueItems().length;
+  const pending = c.pending_total != null ? c.pending_total : nLeft;
+  const nDone = c.done_total != null ? c.done_total : Object.keys(HUMAN_DONE).length;
+  const total = c.episode_total != null ? c.episode_total : 0;
+  document.getElementById('hdr').textContent =
+    `${nLeft} here · ${pending} left · ${nDone}/${total} finished · choices autosave`;
+}
+
+async function loadChunk() {
+  const res = await fetch(apiUrl('/api/triage?chunk_size=' + CHUNK_SIZE));
+  DATA = await res.json();
+  HUMAN = DATA.human_frames || {};
+  HUMAN_CUTS = DATA.human_cuts || {};
+  HUMAN_DONE = DATA.human_done || {};
+  updateHdr();
+  const q = queueItems();
+  const boundary = q.find(x => x.e.tag === 'boundary_late');
+  selected = (boundary || q[0] || {}).id || null;
+  selectedFrame = 0;
+  renderNav();
+  renderMain();
+  return q.length;
+}
+
+let _stretchSaving = false;
+async function markStretchDone() {
+  const cur = currentEp();
+  if (!cur || isDone(cur.s.session, cur.e.t0, cur.e.t1, cur.e) || _stretchSaving) return;
+  _stretchSaving = true;
+  const doneId = selected;
+  ['btnDone', 'btnDoneHdr'].forEach(id => {
+    const btn = document.getElementById(id);
+    if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
+  });
+  // Materialize choices (incl. gold prefill) so your pick is the saved truth
+  const marks = {};
+  (cur.e.frames || []).forEach(f => {
+    const hd = humanDisplay(cur.s.session, f);
+    if (hd.value) marks[String(f.t)] = hd.value;
+  });
+  try {
+    const res = await fetch(apiUrl('/api/human_frames'), {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        session: cur.s.session,
+        t0: cur.e.t0,
+        t1: cur.e.t1,
+        marks,
+        done: true,
+      }),
+    });
+    const body = await res.json();
+    if (!res.ok || !body.ok) throw new Error(body.error || 'next failed');
+    HUMAN[cur.s.session] = body.marks || HUMAN[cur.s.session] || {};
+    if (body.done_map) HUMAN_DONE = body.done_map;
+    else HUMAN_DONE[cur.key] = body.done || { utc: new Date().toISOString() };
+    cur.e.human_done = HUMAN_DONE[cur.key];
+    cur.e.in_chunk = false;
+    cur.e.frames.forEach(fr => { fr.human = humanAt(cur.s.session, fr.t); });
+    pushRecentStretch(cur, doneId);
+    if (DATA.chunk) {
+      DATA.chunk.pending_total = Math.max(0, (DATA.chunk.pending_total || 1) - 1);
+      DATA.chunk.done_total = (DATA.chunk.done_total || 0) + 1;
+    }
+    if (!queueItems().length) {
+      await loadChunk();
+      updateNavButtons();
+      return;
+    }
+    selectNextInQueue();
+    updateHdr();
+    renderNav();
+    renderMain();
+  } catch (err) {
+    updateNavButtons();
+    alert('Done failed: ' + err.message);
+  } finally {
+    _stretchSaving = false;
+  }
+}
+
+async function boot() {
+  const goDone = () => markStretchDone();
+  const d1 = document.getElementById('btnDone');
+  const d2 = document.getElementById('btnDoneHdr');
+  if (d1) d1.onclick = goDone;
+  if (d2) d2.onclick = goDone;
+  const prev = document.getElementById('btnPrevFrame');
+  const next = document.getElementById('btnNextFrame');
+  if (prev) prev.onclick = () => stepFrame(-1);
+  if (next) next.onclick = () => stepFrame(1);
+  const dash = document.getElementById('linkDash');
+  if (dash) dash.href = '/dashboard';
+  const sched = document.getElementById('linkSched');
+  if (sched) sched.href = '/schedule';
+  const lb = document.getElementById('lightbox');
+  const lbClose = document.getElementById('lbClose');
+  if (lbClose) lbClose.onclick = (ev) => { ev.stopPropagation(); closeLightbox(); };
+  if (lb) {
+    lb.onclick = (ev) => {
+      if (ev.target === lb) closeLightbox();
+    };
+  }
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape') closeLightbox();
+  });
+  await loadChunk();
+}
+boot();
+</script>
+</body>
+</html>

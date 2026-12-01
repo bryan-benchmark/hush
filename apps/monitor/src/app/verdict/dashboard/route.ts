@@ -1,9 +1,5 @@
-import { proxyVerdict } from "@/lib/verdictProxy";
-import { NextRequest } from "next/server";
-
-export const runtime = "nodejs";
-export const dynamic = "force-dynamic";
+import { NextRequest, NextResponse } from "next/server";
 
 export function GET(req: NextRequest) {
-  return proxyVerdict(req, ["dashboard"]);
+  return NextResponse.redirect(new URL("/dashboard", req.nextUrl.origin));
 }

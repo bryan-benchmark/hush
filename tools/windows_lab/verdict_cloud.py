@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import wave
@@ -27,8 +28,12 @@ _MAX_AUDIO_S = 30.0
 _MAX_FRAMES = 6
 
 
-def _upload(local: Path, object_name: str) -> None:
-    """Copy one file into the crowd bucket. Fails fast if gcloud needs a login."""
+def _upload_error(text: str) -> str:
+    lines = [line.strip() for line in text.splitlines() if "ERROR" in line or "error" in line.lower() or "Reauthentication" in line]
+    return "\n".join(lines[-6:]) or text.strip()[-400:]
+
+
+def _upload_once(local: Path, object_name: str) -> None:
     env = os.environ.copy()
     env["CLOUDSDK_CORE_DISABLE_PROMPTS"] = "1"
     env.pop("CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE", None)
@@ -51,13 +56,59 @@ def _upload(local: Path, object_name: str) -> None:
             )
         if proc.returncode == 0:
             return
-        err = (err_path.read_text(encoding="utf-8", errors="replace") or out_path.read_text(encoding="utf-8", errors="replace")).strip()
+        err = _upload_error(
+            err_path.read_text(encoding="utf-8", errors="replace")
+            + out_path.read_text(encoding="utf-8", errors="replace")
+        )
     finally:
         out_path.unlink(missing_ok=True)
         err_path.unlink(missing_ok=True)
     if "Reauthentication" in err or "auth login" in err:
         raise RuntimeError("gcloud needs a fresh login. Run: gcloud auth login")
-    raise RuntimeError(err[-500:] or "upload failed")
+    raise RuntimeError(err or "upload failed")
+
+
+def _upload(local: Path, object_name: str) -> None:
+    """Copy one file into the crowd bucket. A dropped connection is tried again."""
+    last = "upload failed"
+    for attempt in range(3):
+        try:
+            _upload_once(local, object_name)
+            return
+        except RuntimeError as exc:
+            last = str(exc)
+            if "auth login" in last:
+                raise
+            if attempt == 2:
+                raise
+    raise RuntimeError(last)
+
+
+def _upload_many(pairs: list[tuple[Path, str]], *, workers: int = 8) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    if not pairs:
+        return
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        list(pool.map(lambda item: _upload(item[0], item[1]), pairs))
+
+
+def _upload_tree(work: Path) -> None:
+    """Upload one staged site folder, one file at a time."""
+    stills = work / "stills"
+    if stills.is_dir():
+        for path in sorted(stills.rglob("*")):
+            if path.is_file():
+                rel = path.relative_to(work).as_posix()
+                _upload(path, f"verdict/{rel}")
+    audio = work / "audio"
+    if audio.is_dir():
+        for path in sorted(audio.glob("*.wav")):
+            _upload(path, f"verdict/audio/{path.name}")
+    for name in ("triage.json", "desk.json", "schedule.json"):
+        path = work / name
+        if path.is_file():
+            _upload(path, f"verdict/{name}")
 
 
 def _now() -> str:
@@ -244,6 +295,166 @@ def publish(*, limit: int = 24, root: Path | None = None) -> dict[str, Any]:
     return {"ok": True, "uploaded": len(items), "skipped": skipped, "object": f"gs://{BUCKET}/{QUEUE_OBJECT}"}
 
 
+def schedule_view(board: dict[str, Any]) -> dict[str, Any]:
+    """Read-only rows for the public schedule grid."""
+    rows = []
+    now = None
+    for row in board.get("timeline") or []:
+        if not isinstance(row, dict):
+            continue
+        item = {
+            "day": str(row.get("day_short") or ""),
+            "time": str(row.get("time_range") or ""),
+            "player_1": str(row.get("label_a") or row.get("stream_a") or ""),
+            "player_2": str(row.get("label_b") or row.get("stream_b") or ""),
+            "why": str(row.get("why") or ""),
+            "length": str(row.get("duration_label") or ""),
+            "now": bool(row.get("is_now")),
+        }
+        rows.append(item)
+        if item["now"]:
+            now = item
+    return {
+        "updated_utc": str(board.get("built_utc") or board.get("local_et") or ""),
+        "now": now,
+        "rows": rows,
+    }
+
+
+def _stage_chunk(triage: dict[str, Any], work: Path, capture: Path) -> tuple[list[str], list[tuple[Path, str]], int]:
+    from .farm_episode_viewer import _slice_wav
+
+    ready: list[str] = []
+    pairs: list[tuple[Path, str]] = []
+    stills_n = 0
+    for session_row in triage.get("sessions") or []:
+        session_row.pop("session_dir", None)
+        session = str(session_row.get("session") or "")
+        for episode in session_row.get("episodes") or []:
+            if not episode.get("in_chunk"):
+                continue
+            try:
+                t0 = float(episode["t0"])
+                t1 = float(episode["t1"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            eid = episode_id(session, t0, t1)
+            try:
+                wav = _slice_wav(session, t0, t1, pad_s=0.0)
+            except (FileNotFoundError, wave.Error, OSError):
+                episode["in_chunk"] = False
+                episode["frames"] = []
+                continue
+            audio = work / "audio" / f"{safe_id(eid)}.wav"
+            audio.parent.mkdir(parents=True, exist_ok=True)
+            audio.write_bytes(wav)
+            pairs.append((audio, f"verdict/audio/{audio.name}"))
+            for frame in episode.get("frames") or []:
+                name = str(frame.get("still_name") or "")
+                if not name or "/" in name or "\\" in name or ".." in name:
+                    continue
+                src = capture / session / "stills" / name
+                if not src.is_file():
+                    frame["still_url"] = None
+                    continue
+                dest = work / "stills" / session / name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                if not dest.is_file():
+                    shutil.copyfile(src, dest)
+                pairs.append((dest, f"verdict/stills/{session}/{name}"))
+                stills_n += 1
+            ready.append(eid)
+    return ready, pairs, stills_n
+
+
+def publish_site(*, chunk_size: int = 0, root: Path | None = None) -> dict[str, Any]:
+    """Upload the verdict desk in 16-stretch pages, plus the desk and the schedule."""
+    from .farm_episode_viewer import _enrich, _load_triage, _overnight_dashboard
+    from .recording_schedule import schedule_path
+
+    source = _load_triage()
+    probe = _enrich(source, chunk_size=1, cap=1, skip=0)
+    pending_total = int((probe.get("chunk") or {}).get("pending_total") or 0)
+    limit = pending_total if int(chunk_size) <= 0 else min(int(chunk_size), pending_total)
+    work = farm_label_dir(root) / "audit" / "verdict_site"
+    work.mkdir(parents=True, exist_ok=True)
+    capture = streamers_capture_root(root)
+    try:
+        desk = _overnight_dashboard()
+    except Exception as exc:  # noqa: BLE001
+        desk = {"ok": False, "error": str(exc)}
+    (work / "desk.json").write_text(json.dumps(desk, default=str), encoding="utf-8")
+    board_path = schedule_path(root)
+    board = json.loads(board_path.read_text(encoding="utf-8")) if board_path.is_file() else {}
+    (work / "schedule.json").write_text(json.dumps(schedule_view(board)), encoding="utf-8")
+    _upload(work / "desk.json", "verdict/desk.json")
+    _upload(work / "schedule.json", "verdict/schedule.json")
+    index: dict[str, Any] = {"pending_total": pending_total, "chunks": []}
+    uploaded = 0
+    stills_n = 0
+    step = 16
+    skip = 0
+    while skip < limit:
+        triage = _enrich(source, chunk_size=step, cap=step, skip=skip)
+        ready, pairs, still_count = _stage_chunk(triage, work, capture)
+        if not ready:
+            break
+        triage.setdefault("chunk", {})["ready"] = ready
+        triage["chunk"]["pending_total"] = pending_total
+        name = f"chunks/{skip // step:04d}.json"
+        local = work / name
+        local.parent.mkdir(parents=True, exist_ok=True)
+        local.write_text(json.dumps(triage), encoding="utf-8")
+        pairs.append((local, f"verdict/{name}"))
+        _upload_many(pairs)
+        if skip == 0:
+            _upload(local, "verdict/triage.json")
+        index["chunks"].append({"object": f"verdict/{name}", "ids": ready})
+        index_path = work / "index.json"
+        index_path.write_text(json.dumps(index), encoding="utf-8")
+        _upload(index_path, "verdict/index.json")
+        uploaded += len(ready)
+        stills_n += still_count
+        print(
+            json.dumps({"chunk": skip // step, "ready": len(ready), "uploaded": uploaded, "pending": pending_total}),
+            flush=True,
+        )
+        skip += step
+    return {"ok": True, "ready": uploaded, "pending": pending_total, "stills": stills_n, "chunks": len(index["chunks"])}
+
+
+def _gcloud(args: list[str]) -> None:
+    env = os.environ.copy()
+    env["CLOUDSDK_CORE_DISABLE_PROMPTS"] = "1"
+    env.pop("CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE", None)
+    out_fd, out_name = tempfile.mkstemp(prefix="verdict_gcloud_", suffix=".log")
+    err_fd, err_name = tempfile.mkstemp(prefix="verdict_gcloud_", suffix=".log")
+    os.close(out_fd)
+    os.close(err_fd)
+    out_path, err_path = Path(out_name), Path(err_name)
+    try:
+        with out_path.open("w", encoding="utf-8", errors="replace") as out, err_path.open(
+            "w", encoding="utf-8", errors="replace"
+        ) as err:
+            proc = subprocess.run(
+                [_gcloud_bin(), *args, "--quiet"],
+                env=env,
+                stdout=out,
+                stderr=err,
+                timeout=600,
+                check=False,
+            )
+        if proc.returncode == 0:
+            return
+        err = (err_path.read_text(encoding="utf-8", errors="replace") or out_path.read_text(encoding="utf-8", errors="replace")).strip()
+    finally:
+        out_path.unlink(missing_ok=True)
+        err_path.unlink(missing_ok=True)
+    if "Reauthentication" in err or "auth login" in err:
+        raise RuntimeError("gcloud needs a fresh login. Run: gcloud auth login")
+    raise RuntimeError(err[-500:] or "upload failed")
+
+
 def pull(*, root: Path | None = None) -> dict[str, Any]:
     """Copy shared Firestore marks into the local verdict file."""
     from .farm_episode_viewer import _save_human_frames
@@ -282,10 +493,14 @@ def main(argv: list[str] | None = None) -> int:
     sub = p.add_subparsers(dest="cmd", required=True)
     pub = sub.add_parser("publish")
     pub.add_argument("--limit", type=int, default=24)
+    site = sub.add_parser("publish-site")
+    site.add_argument("--chunk", type=int, default=0, help="How many stretches to publish. 0 means the whole queue.")
     sub.add_parser("pull")
     args = p.parse_args(argv)
     if args.cmd == "publish":
         print(json.dumps(publish(limit=int(args.limit)), indent=2), flush=True)
+    elif args.cmd == "publish-site":
+        print(json.dumps(publish_site(chunk_size=int(args.chunk)), indent=2), flush=True)
     else:
         print(json.dumps(pull(), indent=2), flush=True)
     return 0

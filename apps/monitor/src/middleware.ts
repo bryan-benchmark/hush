@@ -45,7 +45,8 @@ export function middleware(request: NextRequest) {
       path === "/api/schedule" ||
       path === "/status" ||
       path.startsWith("/api/lab-status") ||
-      path.startsWith("/api/lab-board");
+      path.startsWith("/api/lab-board") ||
+      path.startsWith("/api/lab-schedule");
     if (farmPath) {
       if (path === "/farm/enter" || path === "/api/farm/enter") {
         return NextResponse.next();
@@ -53,30 +54,9 @@ export function middleware(request: NextRequest) {
       const code = farmCode();
       const cookie = request.cookies.get(FARM_COOKIE)?.value || "";
       if (code && sameFarmCode(cookie, code)) {
-        // /dashboard is the App Hosting page that reads lab_board/current.
-        // /overnight still reaches the lab viewer until that page moves too.
         if (path === "/overnight") {
           const rewrite = request.nextUrl.clone();
-          rewrite.pathname = "/verdict/dashboard";
-          return NextResponse.rewrite(rewrite);
-        }
-        if (path === "/api/overnight") {
-          const rewrite = request.nextUrl.clone();
-          rewrite.pathname = "/verdict/api/overnight";
-          return NextResponse.rewrite(rewrite);
-        }
-        if (
-          path === "/schedule" ||
-          path === "/schedule.html" ||
-          path === "/recording-schedule"
-        ) {
-          const rewrite = request.nextUrl.clone();
-          rewrite.pathname = "/verdict/schedule";
-          return NextResponse.rewrite(rewrite);
-        }
-        if (path === "/api/schedule") {
-          const rewrite = request.nextUrl.clone();
-          rewrite.pathname = "/verdict/api/schedule";
+          rewrite.pathname = "/dashboard";
           return NextResponse.rewrite(rewrite);
         }
         return NextResponse.next();

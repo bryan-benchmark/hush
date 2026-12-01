@@ -1,7 +1,7 @@
 import wave
 from pathlib import Path
 
-from tools.windows_lab.verdict_cloud import episode_id, pending_episodes, safe_id, _slice_wav
+from tools.windows_lab.verdict_cloud import episode_id, pending_episodes, safe_id, schedule_view, _slice_wav
 
 
 def test_pending_skips_done_and_stops_at_the_limit():
@@ -23,6 +23,20 @@ def test_pending_skips_done_and_stops_at_the_limit():
     assert [row["id"] for row in rows] == [episode_id("streamers_a", 50, 55)]
     assert rows[0]["channel"] == "ESPN"
     assert safe_id(rows[0]["id"]).startswith("streamers_a_")
+
+
+def test_schedule_view_is_a_read_only_grid():
+    board = {
+        "built_utc": "2026-12-01T18:00:00Z",
+        "timeline": [
+            {"day_short": "Tue 1", "time_range": "1:00p–2:00p", "label_a": "CBS", "label_b": "ABC", "is_now": True, "duration_label": "1h"},
+            {"day_short": "Tue 1", "time_range": "2:00p–3:00p", "stream_a": "ESPN_US", "stream_b": "FS1", "is_now": False},
+        ],
+    }
+    view = schedule_view(board)
+    assert view["now"]["player_1"] == "CBS"
+    assert view["rows"][1]["player_1"] == "ESPN_US"
+    assert "catalog" not in view
 
 
 def test_slice_wav_caps_a_long_stretch(tmp_path: Path):

@@ -1,0 +1,813 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"/>
+<title>Label desk</title>
+<style>
+  :root {
+    --bg: #e8eef2;
+    --ink: #14212b;
+    --muted: #5a6b78;
+    --line: #c9d5de;
+    --ok: #0f766e;
+    --warn: #b45309;
+    --run: #0369a1;
+    --card: #fff;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: "IBM Plex Sans", "Segoe UI", sans-serif;
+    background: var(--bg);
+    color: var(--ink);
+  }
+  header {
+    display: flex; justify-content: space-between; align-items: flex-start;
+    gap: 12px; padding: 12px 14px; border-bottom: 1px solid var(--line);
+    background: rgba(255,255,255,.92); position: sticky; top: 0; z-index: 2;
+    backdrop-filter: blur(8px);
+  }
+  h1 { margin: 0; font-size: 15px; letter-spacing: -.01em; }
+  .sub { margin: 3px 0 0; color: var(--muted); font-size: 12px; line-height: 1.35; }
+  .header-right { display: flex; align-items: center; gap: 10px; flex: 0 0 auto; flex-wrap: wrap; justify-content: flex-end; }
+  .host-util {
+    display: flex; align-items: stretch; gap: 6px; flex-wrap: wrap;
+    font-variant-numeric: tabular-nums;
+  }
+  .host-util .hu {
+    border: 1px solid var(--line); background: #fff; border-radius: 8px;
+    padding: 5px 8px; min-width: 3.6rem; text-align: right;
+  }
+  .host-util .hu .k {
+    margin: 0; color: var(--muted); font-size: 9px; font-weight: 700;
+    text-transform: uppercase; letter-spacing: .04em;
+  }
+  .host-util .hu .v {
+    margin: 0; font-size: 13px; font-weight: 700; line-height: 1.2; color: var(--ink);
+  }
+  .host-util .hu.hot { border-color: #fdba74; background: #fff7ed; }
+  .host-util .hu.hot .v { color: var(--warn); }
+  .verdict-wait {
+    text-align: right; text-decoration: none; color: inherit;
+    border: 1px solid var(--line); background: #fff; border-radius: 8px;
+    padding: 6px 10px; min-width: 7.5rem;
+  }
+  .verdict-wait .k {
+    margin: 0; color: var(--muted); font-size: 10px; font-weight: 700;
+    text-transform: uppercase; letter-spacing: .04em;
+  }
+  .verdict-wait .v {
+    margin: 0; font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums;
+    color: var(--warn); line-height: 1.15;
+  }
+  .verdict-wait .h { margin: 0; color: var(--muted); font-size: 11px; }
+  .verdict-wait.ok .v { color: var(--ok); }
+  a.nav {
+    flex: 0 0 auto; text-decoration: none; border: 1px solid var(--line); background: #fff;
+    color: var(--ink); border-radius: 8px; padding: 8px 10px; font-weight: 700; font-size: 12px;
+  }
+  main {
+    max-width: 920px; margin: 0 auto; padding: 12px 14px 28px;
+    display: grid; gap: 10px;
+  }
+  .hero {
+    background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+    padding: 14px; display: grid; gap: 10px;
+  }
+  .hero.live { border-color: #5eead4; box-shadow: 0 0 0 1px rgba(15,118,110,.12); }
+  .hero-top { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+  .kicker { margin: 0; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+  .hero h2 { margin: 0; font-size: clamp(18px, 4.2vw, 24px); line-height: 1.2; font-variant-numeric: tabular-nums; }
+  .eta-big { font-size: clamp(22px, 5vw, 28px); font-weight: 700; font-variant-numeric: tabular-nums; color: var(--run); }
+  .meta { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.4; }
+  .bar { height: 10px; background: #eef3f6; border-radius: 999px; overflow: hidden; }
+  .bar > i { display: block; height: 100%; width: 0; background: var(--ok); border-radius: 999px; }
+  .ico {
+    width: 14px; height: 14px; flex: 0 0 auto; display: inline-block; vertical-align: -2px;
+  }
+  .ico.lg { width: 18px; height: 18px; }
+  .ico.sm { width: 9px; height: 9px; vertical-align: -1px; }
+  .speed {
+    display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 8px;
+  }
+  .speed .sc {
+    background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px;
+  }
+  .speed .sc.pic {
+    grid-column: 1 / 3;
+    grid-row: span 2;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-rows: auto auto;
+    gap: 6px 18px;
+    align-items: end;
+  }
+  .speed .sc.pic > .k { grid-column: 1 / -1; }
+  .speed .sc.pic > .v {
+    grid-column: 1; align-self: end; margin-top: 0; padding-bottom: 10px;
+    font-size: 26px;
+  }
+  .speed .sc.pic > .speed-chart {
+    grid-column: 2;
+    grid-row: 2;
+    align-self: end;
+    min-width: 0;
+  }
+  .speed .sc.bad { border-color: #fda4af; background: #fff1f2; }
+  .speed .sc.warn { border-color: #fdba74; background: #fff7ed; }
+  .speed .sc .k {
+    color: var(--muted); font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em;
+    display: inline-flex; align-items: center; gap: 5px;
+  }
+  .speed .sc .v { margin-top: 4px; font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.1; }
+  .speed-chart {
+    background: transparent; border: 0; border-radius: 0; padding: 0;
+    min-width: 0;
+  }
+  .speed-chart > svg { display: block; width: 100%; height: 52px; }
+  .speed-chart .axis {
+    display: flex; justify-content: space-between; margin-top: 1px;
+    color: var(--muted); font-size: 9px; font-variant-numeric: tabular-nums;
+  }
+  .speed-chart.idle { opacity: .72; }
+  @media (max-width: 560px) {
+    .speed { grid-template-columns: 1fr 1fr; }
+    .speed .sc.pic {
+      grid-column: 1 / -1;
+      grid-row: auto;
+      grid-template-columns: auto minmax(0, 1fr);
+    }
+  }
+  .hero-phase {
+    display: inline-flex; align-items: center; gap: 8px;
+  }
+  .hero-phase .ico { width: 22px; height: 22px; color: var(--run); }
+  .panel {
+    background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px;
+  }
+  .panel h3 { margin: 0 0 8px; font-size: 13px; }
+  .back-stats {
+    display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 6px 14px;
+    margin: 0 0 10px; font-size: 12px; line-height: 1.35;
+  }
+  .back-stats b { font-variant-numeric: tabular-nums; }
+  .back-stats .muted { color: var(--muted); font-weight: 600; }
+  .queue { display: grid; gap: 0; }
+  .qrow {
+    display: grid; grid-template-columns: 1fr auto; gap: 8px 12px;
+    padding: 10px 0; border-top: 1px solid #eef3f6; align-items: start;
+  }
+  .qrow:first-child { border-top: 0; }
+  .qrow.run { background: linear-gradient(90deg, #f0f9ff, transparent); margin: 0 -6px; padding-left: 6px; padding-right: 6px; border-radius: 8px; }
+  .name { font-weight: 700; font-size: 13px; font-variant-numeric: tabular-nums; }
+  .marks { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+  .mark {
+    font-size: 10px; font-weight: 700; padding: 3px 7px; border-radius: 4px;
+    border: 1px solid var(--line); color: var(--muted); background: #fff;
+    display: inline-flex; align-items: center; gap: 4px;
+  }
+  .mark .ico { width: 12px; height: 12px; }
+  .mark.on { background: #ccfbf1; color: var(--ok); border-color: #99f6e4; }
+  .mark.go { background: #e0f2fe; color: var(--run); border-color: #7dd3fc; }
+  .mark.off { background: #fff7ed; color: var(--warn); border-color: #fed7aa; }
+  .right { text-align: right; }
+  .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; }
+  .pill.ok { background: #ccfbf1; color: var(--ok); }
+  .pill.warn { background: #ffedd5; color: var(--warn); }
+  .pill.run { background: #e0f2fe; color: var(--run); }
+  .foot { margin: 6px 0 0; font-size: 11px; color: var(--muted); }
+  .agree-lede {
+    margin: 0 0 10px; font-size: 14px; line-height: 1.45; color: var(--ink); font-weight: 600;
+  }
+  .agree-lede span { font-weight: 400; color: var(--muted); }
+  .agree-grid {
+    display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 8px;
+    margin: 0 0 12px;
+  }
+  .agree-stat {
+    border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: #f8fafc;
+  }
+  .agree-stat .k {
+    margin: 0; font-size: 10px; font-weight: 700; text-transform: uppercase;
+    letter-spacing: .04em; color: var(--muted);
+  }
+  .agree-stat .role {
+    margin: 2px 0 6px; font-size: 11px; line-height: 1.3; color: var(--ink);
+  }
+  .agree-stat .meter {
+    height: 8px; border-radius: 999px; background: #e8eef2; overflow: hidden;
+  }
+  .agree-stat .meter > i {
+    display: block; height: 100%; border-radius: 999px; background: #64748b;
+  }
+  .agree-stat .meter.hot > i { background: #b45309; }
+  .agree-stat .meter.cool > i { background: #0f766e; }
+  .agree-stat .meter.dim > i { background: #94a3b8; }
+  .agree-stat .v {
+    margin: 6px 0 0; font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums;
+  }
+  .agree-stat .s { margin: 2px 0 0; font-size: 11px; color: var(--muted); line-height: 1.35; }
+  .agree-block { margin: 0 0 12px; }
+  .agree-block h4 {
+    margin: 0 0 6px; font-size: 11px; font-weight: 700; text-transform: uppercase;
+    letter-spacing: .04em; color: var(--muted);
+  }
+  .agree-rows { display: grid; gap: 6px; margin: 0; font-size: 12px; }
+  .agree-rows .row {
+    display: grid; grid-template-columns: 7.5rem 1fr auto; gap: 8px; align-items: center;
+  }
+  .agree-rows .bar {
+    height: 8px; border-radius: 999px; background: #e8eef2; overflow: hidden; margin: 0;
+  }
+  .agree-rows .bar > i {
+    display: block; height: 100%; border-radius: 999px; background: #334155;
+  }
+  .agree-rows .bar.good > i { background: #0f766e; }
+  .agree-rows .bar.warn > i { background: #b45309; }
+  .agree-rows .n {
+    font-variant-numeric: tabular-nums; font-weight: 700; min-width: 3.2rem; text-align: right;
+  }
+  .agree-fight {
+    display: grid; grid-template-columns: 1fr auto 1fr; gap: 8px; align-items: stretch;
+    margin: 0 0 10px;
+  }
+  .agree-fight .side {
+    border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: #fff;
+  }
+  .agree-fight .side.hot { background: #fff7ed; border-color: #fdba74; }
+  .agree-fight .side.cool { background: #f0fdfa; border-color: #99f6e4; }
+  .agree-fight .side .k { margin: 0; font-size: 10px; font-weight: 700; text-transform: uppercase; color: var(--muted); }
+  .agree-fight .side .v { margin: 2px 0 0; font-size: 16px; font-weight: 700; }
+  .agree-fight .side .s { margin: 2px 0 0; font-size: 11px; color: var(--muted); line-height: 1.35; }
+  .agree-fight .mid {
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    min-width: 4.5rem; text-align: center; font-size: 11px; color: var(--muted); font-weight: 600;
+  }
+  .agree-fight .mid b {
+    display: block; font-size: 18px; color: var(--ink); font-variant-numeric: tabular-nums;
+  }
+  .agree-ask {
+    margin: 0; padding: 8px 10px; border-radius: 8px; background: #f1f5f9;
+    font-size: 12px; line-height: 1.45; color: var(--ink);
+  }
+  .agree-ask b { font-weight: 700; }
+  .agree-ask ul { margin: 4px 0 0; padding-left: 1.1rem; }
+  .agree-ask li { margin: 2px 0; }
+  @media (max-width: 560px) {
+    .agree-grid { grid-template-columns: 1fr; }
+    .agree-fight { grid-template-columns: 1fr; }
+    .agree-fight .mid { flex-direction: row; gap: 6px; min-width: 0; }
+    .agree-rows .row { grid-template-columns: 1fr auto; }
+    .agree-rows .bar { grid-column: 1 / -1; }
+  }
+  @media (min-width: 720px) {
+    .back-stats { grid-template-columns: repeat(4, minmax(0,1fr)); }
+    .hero { grid-template-columns: 1.4fr .8fr; align-items: center; }
+    .hero-main { grid-column: 1; }
+    .hero-eta { grid-column: 2; text-align: right; }
+    .bar { grid-column: 1 / -1; }
+    .meta { grid-column: 1 / -1; }
+  }
+  @media (max-width: 419px) {
+    .qrow { grid-template-columns: 1fr; }
+    .right { text-align: left; }
+  }
+</style>
+<link rel="preconnect" href="https://fonts.googleapis.com"/>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;600;700&display=swap" rel="stylesheet"/>
+</head>
+<body>
+<header>
+  <div>
+    <h1>Label desk</h1>
+    <p class="sub" id="sub">Loading…</p>
+  </div>
+  <div class="header-right">
+    <div class="host-util" id="hostUtil" title="Live host utilization" aria-label="Host utilization">
+      <div class="hu" id="huCpu"><p class="k">CPU</p><p class="v">—</p></div>
+      <div class="hu" id="huRam"><p class="k">RAM</p><p class="v">—</p></div>
+      <div class="hu" id="huGpu"><p class="k">GPU</p><p class="v">—</p></div>
+      <div class="hu" id="huVram"><p class="k">VRAM</p><p class="v">—</p></div>
+    </div>
+    <a class="verdict-wait" id="verdictWait" href="/" title="Finished pic+txt+snd disagrees that need you">
+      <p class="k">Verdict waiting</p>
+      <p class="v" id="verdictWaitN">—</p>
+      <p class="h" id="verdictWaitH">disagree · need you</p>
+    </a>
+    <a class="nav" id="linkTriage" href="/">Triage</a>
+    <a class="nav" id="linkSchedDash" href="/schedule">Schedule</a>
+  </div>
+</header>
+<main>
+  <section class="hero idle" id="hero">
+    <div class="hero-main">
+      <p class="kicker" id="liveKicker">Now</p>
+      <h2 id="liveBig">Checking…</h2>
+    </div>
+    <div class="hero-eta">
+      <p class="kicker" id="liveEtaLabel">Left on this one</p>
+      <div class="eta-big" id="liveEta">—</div>
+      <p class="meta" id="liveEtaSub"></p>
+    </div>
+    <div class="bar"><i id="liveBar"></i></div>
+    <p class="meta" id="liveMeta"></p>
+  </section>
+
+  <section class="speed" id="speedBoard" aria-label="Live speed">
+    <div class="sc pic"><div class="k">Pictures</div><div class="v">—<span style="font-size:12px;color:var(--muted);font-weight:600"> /min</span></div></div>
+    <div class="sc"><div class="k">Transcript</div><div class="v">—</div></div>
+    <div class="sc"><div class="k">Sound</div><div class="v">—</div></div>
+  </section>
+
+  <section class="panel" id="agreePanel" aria-label="Three sensors compared">
+    <h3>Do the three sensors agree?</h3>
+    <p class="foot" id="agreeSub" style="margin-top:-4px;margin-bottom:8px">Scanning hops…</p>
+    <p class="agree-lede" id="agreeLede" hidden></p>
+    <div class="agree-grid" id="agreeCov"></div>
+    <div class="agree-block">
+      <h4>Where they fight</h4>
+      <div class="agree-fight" id="agreeFight"></div>
+    </div>
+    <div class="agree-block">
+      <h4>How often pairs match</h4>
+      <div class="agree-rows" id="agreePairs"></div>
+    </div>
+    <div class="agree-ask" id="agreeAsk" hidden></div>
+    <p class="foot" id="agreeFoot"></p>
+  </section>
+
+  <section class="panel">
+    <h3>Backlog</h3>
+    <div class="back-stats" id="backStats"></div>
+    <div class="bar"><i id="funnelBar"></i></div>
+    <div class="queue" id="queue" style="margin-top:10px"></div>
+  </section>
+</main>
+<script>
+const BASE = (location.pathname === '/verdict/dashboard' || location.pathname.startsWith('/verdict/'))
+  ? '/verdict' : '';
+function apiUrl(path) {
+  return BASE + (path.startsWith('/') ? path : '/' + path);
+}
+function ico(name, cls) {
+  const c = cls ? ('ico ' + cls) : 'ico';
+  const paths = {
+    pic: '<rect x="3" y="5" width="14" height="11" rx="2"/><circle cx="12" cy="10.5" r="2.5"/><path d="M7 5l1.5-2h3L13 5"/>',
+    txt: '<path d="M4 5h12v9H9l-3 3v-3H4z"/><path d="M7 8h6M7 11h4"/>',
+    snd: '<path d="M3 10h2l3-3v10l-3-3H3z"/><path d="M12 8a4 4 0 010 8M14.5 6a7 7 0 010 12"/>',
+    lock: '<rect x="5" y="9" width="10" height="8" rx="1.5"/><path d="M8 9V7a2 2 0 014 0v2"/>',
+    show: '<circle cx="10" cy="10" r="6"/><path d="M7 10l2 2 4-4"/>',
+    ad: '<path d="M5 5l10 10M15 5L5 15"/><rect x="3.5" y="3.5" width="13" height="13" rx="2"/>',
+    clock: '<circle cx="10" cy="10" r="7"/><path d="M10 6v4.5L13 12"/>',
+    wait: '<circle cx="10" cy="10" r="7"/><path d="M7 10h6"/>',
+    run: '<path d="M7 5l9 5-9 5z"/>',
+    cap: '<circle cx="10" cy="10" r="4"/><circle cx="10" cy="10" r="7"/>',
+    stack: '<path d="M4 7h12v9H4z"/><path d="M7 4h12v9"/>',
+  };
+  const p = paths[name] || paths.pic;
+  return `<svg class="${c}" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
+}
+function pill(text, kind) {
+  return `<span class="pill ${kind||'ok'}">${text}</span>`;
+}
+function fmt(n) {
+  if (n == null || n === '') return '—';
+  return String(n);
+}
+function shortSess(s) {
+  return String(s || '').replace(/^20\\d{2}/, '');
+}
+function fmtDur(sec) {
+  if (sec == null || sec === '') return '—';
+  const n = Number(sec);
+  if (!Number.isFinite(n)) return '—';
+  if (n < 60) return Math.round(n) + 's';
+  if (n < 3600) return (n/60).toFixed(n < 600 ? 1 : 0) + 'm';
+  return (n/3600).toFixed(1) + 'h';
+}
+function phaseName(p) {
+  return ({vision:'pictures', asr:'transcript', acoustic:'sound', combine:'merge', consensus:'auto-lock'})[p] || p || 'job';
+}
+function phaseIco(p) {
+  return ({vision:'pic', asr:'txt', acoustic:'snd', combine:'stack', consensus:'lock'})[p] || 'run';
+}
+function mark(kind, on, go) {
+  const cls = go ? 'mark go' : (on ? 'mark on' : 'mark off');
+  const label = ({pic:'Pictures', txt:'Transcript', snd:'Sound', lock:'Auto-lock'})[kind] || kind;
+  return `<span class="${cls}" title="${label}">${ico(kind)}${label}</span>`;
+}
+function picRateChartHtml(hist, opt) {
+  const o = opt || {};
+  const active = !!o.active;
+  const baseline = (o.baseline != null && Number.isFinite(Number(o.baseline))) ? Number(o.baseline) : 8.5;
+  const keepS = Math.max(30, Number(o.keepS) || 120);
+  const pts = (Array.isArray(hist) ? hist : [])
+    .map(p => ({ age: Number(p.age_s), y: Number(p.per_min) }))
+    .filter(p => Number.isFinite(p.age) && Number.isFinite(p.y) && p.y >= 0)
+    .sort((a, b) => b.age - a.age); // oldest → newest for drawing left→right
+  const live = (o.live != null && Number.isFinite(Number(o.live))) ? Number(o.live) : null;
+  const W = 640, H = 52, L = 22, R = 4, T = 4, B = 4;
+  const plotW = W - L - R, plotH = H - T - B;
+  let svgInner = '';
+  if (pts.length >= 2 && active) {
+    const ys = pts.map(p => p.y).concat([baseline, live != null ? live : baseline]);
+    let yMax = Math.max(20, ...ys) * 1.12;
+    yMax = Math.ceil(yMax / 10) * 10;
+    const xOf = (age) => L + plotW * (1 - Math.min(1, Math.max(0, age / keepS)));
+    const yOf = (v) => T + plotH * (1 - Math.min(1, Math.max(0, v / yMax)));
+    const baseY = yOf(baseline);
+    const line = pts.map((p, i) => `${i ? 'L' : 'M'}${xOf(p.age).toFixed(1)},${yOf(p.y).toFixed(1)}`).join(' ');
+    const area = `${line} L${xOf(pts[pts.length - 1].age).toFixed(1)},${(T + plotH).toFixed(1)} L${xOf(pts[0].age).toFixed(1)},${(T + plotH).toFixed(1)} Z`;
+    svgInner = `
+      <line x1="${L}" y1="${baseY.toFixed(1)}" x2="${W - R}" y2="${baseY.toFixed(1)}" stroke="#fdba74" stroke-width="1" stroke-dasharray="4 3"/>
+      <text x="${L - 3}" y="${(baseY + 3).toFixed(1)}" text-anchor="end" fill="#b45309" font-size="8">${Math.round(baseline)}</text>
+      <text x="${L - 3}" y="${(T + 7).toFixed(1)}" text-anchor="end" fill="#5a6b78" font-size="8">${Math.round(yMax)}</text>
+      <path d="${area}" fill="rgba(3,105,161,.10)"/>
+      <path d="${line}" fill="none" stroke="#0369a1" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+      <circle cx="${xOf(pts[pts.length - 1].age).toFixed(1)}" cy="${yOf(pts[pts.length - 1].y).toFixed(1)}" r="2.4" fill="#0369a1"/>
+    `;
+  } else {
+    svgInner = `
+      <text x="${W / 2}" y="${H / 2 + 3}" text-anchor="middle" fill="#5a6b78" font-size="10">${
+        active ? 'Collecting…' : '—'
+      }</text>
+    `;
+  }
+  const spanMin = Math.round(keepS / 60);
+  return `<div class="speed-chart${active ? '' : ' idle'}" aria-label="Pictures per minute over time">
+    <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img">${svgInner}</svg>
+    <div class="axis"><span>−${spanMin}m</span><span>now</span></div>
+  </div>`;
+}
+async function refresh() {
+  const res = await fetch(apiUrl('/api/overnight'), { cache: 'no-store' });
+  if (!res.ok) throw new Error('status ' + res.status);
+  const d = await res.json();
+  const o = d.overnight || {};
+  const lock = d.label_lock || {};
+  const live = d.live_job || {};
+  const h = d.hierarchy || {};
+  const funnel = h.funnel || {};
+  const etas = d.etas || {};
+  const cur = etas.current_session || {};
+  const totEta = etas.total || {};
+  const pri = etas.priority || {};
+  const vq = d.verdict_queue || {};
+  const verdictSec = (vq.pending_seconds != null) ? Number(vq.pending_seconds) : null;
+  const verdictN = (vq.pending_approx != null) ? Number(vq.pending_approx) : null;
+
+  document.getElementById('sub').textContent =
+    `${d.updated_utc || '—'} · ${o.day_et || ''} ET`;
+  const hu = d.host_util || {};
+  const gpu = hu.gpu || {};
+  function setHu(id, text, hot) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    const v = el.querySelector('.v');
+    if (v) v.textContent = text;
+    el.className = 'hu' + (hot ? ' hot' : '');
+  }
+  setHu('huCpu',
+    (hu.cpu_pct != null && Number.isFinite(Number(hu.cpu_pct))) ? (Math.round(Number(hu.cpu_pct)) + '%') : '—',
+    Number(hu.cpu_pct) >= 85);
+  setHu('huRam',
+    (hu.ram_used_gb != null && hu.ram_total_gb != null)
+      ? (Number(hu.ram_used_gb).toFixed(1) + '/' + Number(hu.ram_total_gb).toFixed(0) + 'G')
+      : ((hu.ram_pct != null) ? (Math.round(Number(hu.ram_pct)) + '%') : '—'),
+    Number(hu.ram_pct) >= 90);
+  setHu('huGpu',
+    (gpu.ok && gpu.util_pct != null) ? (Math.round(Number(gpu.util_pct)) + '%') : '—',
+    Number(gpu.util_pct) >= 95 || Number(gpu.temp_c) >= 85);
+  setHu('huVram',
+    (gpu.ok && gpu.vram_used_gb != null && gpu.vram_total_gb != null)
+      ? (Number(gpu.vram_used_gb).toFixed(1) + '/' + Number(gpu.vram_total_gb).toFixed(1) + 'G')
+      : '—',
+    Number(gpu.vram_pct) >= 92);
+  const huRoot = document.getElementById('hostUtil');
+  if (huRoot) huRoot.title = hu.plain || 'Live host utilization';
+  const vw = document.getElementById('verdictWait');
+  const vn = document.getElementById('verdictWaitN');
+  const vh = document.getElementById('verdictWaitH');
+  // Primary: seconds of finished pic+txt+snd disagree that still need you.
+  if (vn) {
+    vn.textContent = (verdictSec != null && Number.isFinite(verdictSec))
+      ? (Math.round(verdictSec) + 's')
+      : '—';
+  }
+  if (vh) {
+    const bits = [];
+    if (verdictN != null && Number.isFinite(verdictN)) bits.push(Math.round(verdictN) + ' clips');
+    const st = (vq.stretches != null) ? Number(vq.stretches) : null;
+    if (st != null && Number.isFinite(st)) bits.push(Math.round(st) + ' stretches');
+    bits.push('tape · need you');
+    vh.textContent = bits.join(' · ');
+  }
+  if (vw) vw.className = 'verdict-wait' + ((verdictN === 0 || verdictSec === 0) ? ' ok' : '');
+
+  const active = !!live.active;
+  const hero = document.getElementById('hero');
+  hero.className = active ? 'hero live' : 'hero';
+  const phase = phaseName(live.phase);
+  const livePhase = String(live.phase || '');
+  const stalled = !!(live.stalled || (etas.pace || {}).stalled);
+  const speed = etas.speed || {};
+  const picSp = speed.pictures || {};
+  const sndSp = speed.sound || {};
+  if (active) {
+    const throughRaw = live.progress_plain || (cur.progress_plain) || phase;
+    const through = String(throughRaw).replace(/^(pictures|transcript|sound|merge|auto-lock)\s*·\s*/i, '');
+    document.getElementById('liveKicker').textContent = stalled
+      ? ('Stuck · ' + phase)
+      : ('Working · ' + phase);
+    document.getElementById('liveEtaLabel').textContent = 'Left';
+    document.getElementById('liveBig').innerHTML =
+      `<span class="hero-phase">${ico(phaseIco(live.phase), 'lg')}<span>${stalled ? 'STUCK · ' : ''}${shortSess(live.tape || live.session)} · ${through}</span></span>`;
+    document.getElementById('liveBar').style.width = Math.max(0, Math.min(100, Number(live.pct) || 0)) + '%';
+    document.getElementById('liveEta').textContent = stalled ? '—' : fmtDur(live.eta_remaining_s ?? cur.remaining_s);
+    document.getElementById('liveEtaSub').textContent = stalled
+      ? ('no heartbeat ' + fmtDur(live.job_age_s || (etas.pace || {}).job_age_s))
+      : (live.eta_finish_et || cur.finish_et ? ('~' + (live.eta_finish_et || cur.finish_et)) : '');
+    const picturing = livePhase === 'vision';
+    const rate = (!picturing || picSp.stalled || stalled)
+      ? null
+      : (picSp.live_per_min != null
+          ? picSp.live_per_min
+          : ((etas.pace || {}).hops_per_min != null ? (etas.pace || {}).hops_per_min : null));
+    const workersNHero = live.workers != null
+      ? live.workers
+      : ((lock.meta || {}).workers != null ? (lock.meta || {}).workers : null);
+    const bits = picturing ? [
+      (stalled || picSp.stalled) ? '0/min' : (rate != null ? (Math.round(Number(rate)) + '/min') : null),
+      (workersNHero != null) ? (Number(workersNHero) + ' workers') : null,
+      live.pct != null ? (fmt(live.pct) + '%') : null,
+    ].filter(Boolean) : [
+      phase === 'sound' || livePhase === 'acoustic' ? 'sound' : phase,
+    ].filter(Boolean);
+    document.getElementById('liveMeta').textContent = bits.join(' · ');
+    if (stalled) hero.className = 'hero';
+  } else {
+    document.getElementById('liveKicker').textContent = 'Idle';
+    document.getElementById('liveEtaLabel').textContent = 'Review';
+    document.getElementById('liveBig').innerHTML =
+      `<span class="hero-phase">${ico('wait', 'lg')}<span>${live.note || 'Waiting'}</span></span>`;
+    document.getElementById('liveBar').style.width = '0%';
+    document.getElementById('liveEta').textContent = fmtDur(pri.remaining_s);
+    document.getElementById('liveEtaSub').textContent = '';
+    document.getElementById('liveMeta').textContent = '';
+  }
+
+  const picturingNow = active && livePhase === 'vision';
+  const soundingNow = active && livePhase === 'acoustic';
+  const picVs = picSp.vs_baseline;
+  const picCls = picturingNow
+    ? ((picSp.stalled || stalled) ? 'bad' : (picVs != null && picVs < 0.7 ? 'warn' : ''))
+    : '';
+  const rateShown = !picturingNow
+    ? null
+    : ((picSp.stalled || stalled)
+      ? 0
+      : (picSp.live_per_min != null
+          ? picSp.live_per_min
+          : ((etas.pace || {}).hops_per_min != null ? (etas.pace || {}).hops_per_min : null)));
+  const soundRate = soundingNow
+    ? ((sndSp.stalled || stalled) ? 0 : sndSp.live_per_min)
+    : null;
+  const workersN = picturingNow
+    ? (live.workers != null
+        ? live.workers
+        : ((lock.meta || {}).workers != null ? (lock.meta || {}).workers : null))
+    : null;
+  const workersPlain = workersN != null
+    ? (Number(workersN) + ' worker' + (Number(workersN) === 1 ? '' : 's'))
+    : null;
+  const soundPct = soundingNow && (sndSp.pct != null || live.pct != null)
+    ? (sndSp.pct != null ? sndSp.pct : live.pct)
+    : null;
+  const hist = Array.isArray(picSp.history) ? picSp.history : [];
+  if (picturingNow && rateShown != null && Number.isFinite(Number(rateShown))) {
+    const last = hist.length ? hist[hist.length - 1] : null;
+    if (!last || Math.abs(Number(last.per_min) - Number(rateShown)) > 0.5) {
+      hist.push({ age_s: 0, per_min: Number(rateShown) });
+    } else {
+      last.age_s = 0;
+      last.per_min = Number(rateShown);
+    }
+  }
+  document.getElementById('speedBoard').innerHTML = `
+    <div class="sc pic ${picCls}"><div class="k">${ico('pic', 'sm')} Pictures${
+      workersPlain ? (' · ' + workersPlain) : ''
+    }</div><div class="v">${
+      rateShown != null ? Math.round(Number(rateShown)) : '—'
+    }<span style="font-size:13px;color:var(--muted);font-weight:600"> /min</span></div>${
+      picRateChartHtml(hist, {
+        live: rateShown,
+        baseline: picSp.baseline_per_min,
+        active: picturingNow,
+        keepS: picSp.history_keep_s || 120,
+        stalled: !!(picSp.stalled || stalled),
+      })
+    }</div>
+    <div class="sc"><div class="k">${ico('txt', 'sm')} Transcript</div><div class="v">${
+      picturingNow ? 'on' : '—'
+    }</div></div>
+    <div class="sc"><div class="k">${ico('snd', 'sm')} Sound</div><div class="v">${
+      soundRate != null
+        ? (Math.round(Number(soundRate)) + '<span style="font-size:13px;color:var(--muted);font-weight:600"> /min</span>')
+        : '—'
+    }</div></div>
+  `;
+
+  const ag = d.channel_agreement || {};
+  const cov = ag.coverage || {};
+  const pw = ag.pairwise || {};
+  const trio = ag.trio || {};
+  const odd = (trio.odd_one_out || {});
+  const vs = ag.vision_vs_sound || {};
+  const locks = ag.auto_lock || {};
+  const coals = locks.coalitions || {};
+  const sndPicCoal = coals['acoustic+vision'] || {};
+  const all3Coal = coals['acoustic+asr+vision'] || {};
+  function pctNum(x) {
+    const n = Number(x);
+    return Number.isFinite(n) ? n : null;
+  }
+  function pctTxt(x) {
+    const n = pctNum(x);
+    return n != null ? (n + '%') : '—';
+  }
+  function barWidth(x) {
+    const n = pctNum(x);
+    return n == null ? 0 : Math.max(0, Math.min(100, n));
+  }
+  const sndMute = pctNum((cov.acoustic || {}).mute_pct);
+  const picMute = pctNum((cov.vision || {}).mute_pct);
+  const clashN = Number(vs.pic_mute_snd_play || 0);
+  const agreeSub = document.getElementById('agreeSub');
+  if (agreeSub) {
+    agreeSub.textContent = ag.ok
+      ? (`${fmt(ag.sessions)} tapes · ${fmt(ag.hops_total)} moments · only counting clear mute/play votes`)
+      : (ag.error || 'Agreement unavailable');
+  }
+  const agreeLede = document.getElementById('agreeLede');
+  if (agreeLede) {
+    if (ag.ok) {
+      agreeLede.hidden = false;
+      agreeLede.innerHTML =
+        `Pictures call “ad/mute” far more often than sound ` +
+        `(${pctTxt(picMute)} vs ${pctTxt(sndMute)}). ` +
+        `<span>Main fight: picture says ad while sound says keep playing ` +
+        `(${fmt(clashN)} moments).</span>`;
+    } else {
+      agreeLede.hidden = true;
+      agreeLede.textContent = '';
+    }
+  }
+  const agreeCov = document.getElementById('agreeCov');
+  if (agreeCov && ag.ok) {
+    const snd = cov.acoustic || {};
+    const pic = cov.vision || {};
+    const txt = cov.asr || {};
+    agreeCov.innerHTML = `
+      <div class="agree-stat">
+        <p class="k">${ico('snd', 'sm')} Sound</p>
+        <p class="role">Heard mute vs play</p>
+        <div class="meter cool" title="How often sound votes mute"><i style="width:${barWidth(snd.mute_pct)}%"></i></div>
+        <p class="v">${pctTxt(snd.mute_pct)} mute</p>
+        <p class="s">Votes on ${pctTxt(snd.pct)} of moments · usually keeps the game on</p>
+      </div>
+      <div class="agree-stat">
+        <p class="k">${ico('pic', 'sm')} Pictures</p>
+        <p class="role">Looks like ad vs show</p>
+        <div class="meter hot" title="How often pictures vote mute"><i style="width:${barWidth(pic.mute_pct)}%"></i></div>
+        <p class="v">${pctTxt(pic.mute_pct)} mute</p>
+        <p class="s">Votes on ${pctTxt(pic.pct)} of moments · over-calls ads</p>
+      </div>
+      <div class="agree-stat">
+        <p class="k">${ico('txt', 'sm')} Transcript</p>
+        <p class="role">Words when available</p>
+        <div class="meter dim" title="How often transcript votes at all"><i style="width:${barWidth(txt.pct)}%"></i></div>
+        <p class="v">${pctTxt(txt.pct)} voting</p>
+        <p class="s">Mostly empty/uncertain · weak third vote</p>
+      </div>
+    `;
+  }
+  const agreeFight = document.getElementById('agreeFight');
+  if (agreeFight && ag.ok) {
+    const bothPlay = Number(vs.pic_play_snd_play || 0);
+    const bothMute = Number(vs.pic_mute_snd_mute || 0);
+    const sndMutePicPlay = Number(vs.pic_play_snd_mute || 0);
+    agreeFight.innerHTML = `
+      <div class="side hot">
+        <p class="k">${ico('pic', 'sm')} Pictures</p>
+        <p class="v">“Ad — mute”</p>
+        <p class="s">Mute vote ${pctTxt(picMute)}</p>
+      </div>
+      <div class="mid">vs<br/><b>${fmt(clashN)}</b>clashes</div>
+      <div class="side cool">
+        <p class="k">${ico('snd', 'sm')} Sound</p>
+        <p class="v">“Play on”</p>
+        <p class="s">Mute vote only ${pctTxt(sndMute)}</p>
+      </div>
+      <p class="foot" style="grid-column:1/-1;margin:0">
+        Also: both play ${fmt(bothPlay)} · both mute ${fmt(bothMute)} · sound mutes while picture plays ${fmt(sndMutePicPlay)}.
+        When two of three disagree, pictures are usually the odd one out (${pctTxt((odd.vision||{}).pct)}).
+        Auto-locks mostly come from sound+pictures together (${pctTxt(sndPicCoal.pct)}), not all three (${pctTxt(all3Coal.pct)}).
+      </p>
+    `;
+  }
+  const agreePairs = document.getElementById('agreePairs');
+  if (agreePairs && ag.ok) {
+    const rows = [
+      ['Sound + words', pw.sound_transcript, 'good'],
+      ['Pictures + words', pw.pictures_transcript, 'warn'],
+      ['Sound + pictures', pw.sound_pictures, 'warn'],
+    ];
+    agreePairs.innerHTML = rows.map(([lab, cell, kind]) => {
+      const c = cell || {};
+      return `<div class="row"><span>${lab}</span>
+        <div class="bar ${kind}"><i style="width:${barWidth(c.agree_pct)}%"></i></div>
+        <span class="n">${pctTxt(c.agree_pct)}</span></div>`;
+    }).join('');
+  }
+  const agreeAsk = document.getElementById('agreeAsk');
+  if (agreeAsk) {
+    if (ag.ok) {
+      agreeAsk.hidden = false;
+      agreeAsk.innerHTML =
+        `<b>Better questions for the team</b>
+         <ul>
+           <li>When pictures say ad and sound says play, who is right on the tape?</li>
+           <li>Should auto-mute trust sound more when vision is ad-happy?</li>
+           <li>Is transcript useful yet, or still too often blank to cast a vote?</li>
+         </ul>`;
+    } else {
+      agreeAsk.hidden = true;
+      agreeAsk.textContent = '';
+    }
+  }
+  const agreeFoot = document.getElementById('agreeFoot');
+  if (agreeFoot) {
+    agreeFoot.textContent = ag.ok
+      ? (`Sample: ${fmt(ag.sessions)} tapes / ${fmt(ag.hops_total)} moments · ` +
+         `sound votes ${pctTxt((cov.acoustic||{}).pct)} · pictures ${pctTxt((cov.vision||{}).pct)} · ` +
+         `words ${pctTxt((cov.asr||{}).pct)}`)
+      : '';
+  }
+
+  const wallPer = (totEta.wall_per_content != null)
+    ? totEta.wall_per_content
+    : ((etas.pace || {}).wall_per_content);
+  const contentLeft = totEta.content_left_h != null ? totEta.content_left_h : totEta.audio_left_h;
+  document.getElementById('backStats').innerHTML = `
+    <div><span class="muted">Done</span><br><b>${fmt(funnel.finished)}/${fmt(funnel.prepared)}</b> · ${fmt(funnel.pct_finished)}%</div>
+    <div><span class="muted">In line</span><br><b>${fmt(funnel.waiting_for_pictures)}</b> need pictures</div>
+    <div><span class="muted">Needs review</span><br><b>${fmtDur(pri.remaining_s)}</b>${pri.finish_et ? (' · ~' + pri.finish_et) : ''}</div>
+    <div><span class="muted">All left</span><br><b>${fmtDur(totEta.remaining_s)}</b>${
+      contentLeft != null
+        ? (' · ' + fmt(contentLeft) + 'h show' + (wallPer != null ? (' · ~' + Number(wallPer).toFixed(1) + '×') : ''))
+        : ''
+    }</div>
+  `;
+  document.getElementById('funnelBar').style.width = Math.max(0, Math.min(100, Number(funnel.pct_finished)||0)) + '%';
+
+  const queueRows = (h.queue || [])
+    .filter(r => r.status !== 'done')
+    .slice(0, 12);
+  document.getElementById('queue').innerHTML = queueRows.map(row => {
+    const ch = row.channels || {};
+    const running = row.status === 'running';
+    const nextKind = ({vision:'pic', asr:'txt', acoustic:'snd', combine:'stack', consensus:'lock'})[row.next] || 'run';
+    const throughRaw = row.progress_plain
+      || (running ? (live.progress_plain || '') : '');
+    const through = String(throughRaw).replace(/^(pictures|transcript|sound|merge|auto-lock)\s*·\s*/i, '');
+    return `<div class="qrow ${running ? 'run' : ''}">
+      <div>
+        <div class="name">${shortSess(row.session)}</div>
+        <div class="marks">
+          ${mark('pic', !!ch.vision, running && livePhase==='vision')}
+          ${mark('txt', !!ch.asr, running && livePhase==='vision')}
+          ${mark('snd', !!ch.acoustic, running && livePhase==='acoustic')}
+          ${mark('lock', !!ch.gold, running && (livePhase==='consensus'||livePhase==='combine'))}
+        </div>
+        <div class="foot">${through || 'waiting'}</div>
+      </div>
+      <div class="right">
+        ${pill(running ? 'now' : 'queued', running ? 'run' : 'warn')}
+        <div class="foot">${row.eta_s != null ? fmtDur(row.eta_s) : ''}</div>
+      </div>
+    </div>`;
+  }).join('') || '<p class="meta">Queue clear</p>';
+}
+document.getElementById('linkTriage').href = '/verdict';
+const linkSchedDash = document.getElementById('linkSchedDash');
+if (linkSchedDash) linkSchedDash.href = '/schedule';
+const vwLink = document.getElementById('verdictWait');
+if (vwLink) vwLink.href = '/verdict';
+refresh().catch(err => {
+  document.getElementById('sub').textContent = 'Failed: ' + err.message;
+});
+setInterval(() => { refresh().catch(() => {}); }, 5000);
+</script>
+</body>
+</html>

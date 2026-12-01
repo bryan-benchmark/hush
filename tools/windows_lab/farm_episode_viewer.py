@@ -1237,14 +1237,22 @@ def _flat_episodes(triage: dict) -> list[tuple[str, dict]]:
     return out
 
 
-def _enrich(triage: dict, *, chunk_size: int = DEFAULT_CHUNK_SIZE) -> dict:
+def _enrich(
+    triage: dict,
+    *,
+    chunk_size: int = DEFAULT_CHUNK_SIZE,
+    cap: int | None = None,
+    skip: int = 0,
+) -> dict:
     """Attach frames only for the next undoned chunk (keeps localhost light)."""
     verdicts = (_load_verdicts().get("verdicts") or {})
     human_blob = _load_human_frames()
     human_sessions = human_blob.get("sessions") or {}
     human_cuts = human_blob.get("cuts") or {}
     human_done = human_blob.get("done") or {}
-    chunk_size = max(1, min(int(chunk_size), MAX_CHUNK_SIZE))
+    limit = MAX_CHUNK_SIZE if cap is None else max(1, int(cap))
+    chunk_size = max(1, min(int(chunk_size), limit))
+    skip = max(0, int(skip))
 
     flat = _flat_episodes(triage)
     pending_keys: list[str] = []
@@ -1266,7 +1274,7 @@ def _enrich(triage: dict, *, chunk_size: int = DEFAULT_CHUNK_SIZE) -> dict:
         if story and all(_vision_text_is_guide(b.get("visual")) for b in story):
             continue
         pending_keys.append(dk)
-    chunk_keys = set(pending_keys[:chunk_size])
+    chunk_keys = set(pending_keys[skip : skip + chunk_size])
 
     sessions = []
     chunk_episode_n = 0
