@@ -1,3 +1,4 @@
+import { createHash, createSign } from "crypto";
 import { GoogleAuth } from "google-auth-library";
 import { adminDb } from "@/lib/firebaseAdmin";
 
@@ -121,6 +122,168 @@ export async function verdictStill(session: string, file: string): Promise<Buffe
   return gcsGet(`verdict/stills/${session}/${file}`);
 }
 
+const STILL_URL_TTL_S = 6 * 60 * 60;
+const STILL_SIGN_SLOT_MS = 30 * 60 * 1000;
+const signedUrlCache = new Map<string, string>();
+type StillSigner = { email: string; sign: (payload: string) => Promise<Buffer> };
+let signerPromise: Promise<StillSigner> | null = null;
+
+function encodeRfc3986(value: string): string {
+  return encodeURIComponent(value).replace(/[!'()*]/g, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`);
+}
+
+function signingStamp(now = Date.now()): { date: string; datestamp: string } {
+  const slot = Math.floor(now / STILL_SIGN_SLOT_MS) * STILL_SIGN_SLOT_MS;
+  const d = new Date(slot);
+  const y = d.getUTCFullYear();
+  const m = String(d.getUTCMonth() + 1).padStart(2, "0");
+  const day = String(d.getUTCDate()).padStart(2, "0");
+  const hh = String(d.getUTCHours()).padStart(2, "0");
+  const mm = String(d.getUTCMinutes()).padStart(2, "0");
+  const datestamp = `${y}${m}${day}`;
+  return { date: `${datestamp}T${hh}${mm}00Z`, datestamp };
+}
+
+async function runtimeSignerEmail(): Promise<string> {
+  if (process.env.VERDICT_SIGNER_EMAIL) return process.env.VERDICT_SIGNER_EMAIL;
+  const res = await fetch(
+    "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/email",
+    { headers: { "Metadata-Flavor": "Google" } },
+  );
+  if (!res.ok) throw new Error("verdict signer email missing");
+  return (await res.text()).trim();
+}
+
+function getSigner(): Promise<StillSigner> {
+  if (!signerPromise) {
+    signerPromise = loadSigner().catch((err) => {
+      signerPromise = null;
+      throw err;
+    });
+  }
+  return signerPromise;
+}
+
+async function loadSigner(): Promise<StillSigner> {
+  const signerAuth = new GoogleAuth({ scopes: ["https://www.googleapis.com/auth/cloud-platform"] });
+  const client = await signerAuth.getClient();
+  let email = "";
+  let privateKey = "";
+  try {
+    const creds = (await signerAuth.getCredentials()) as { client_email?: string; private_key?: string };
+    email = creds.client_email || "";
+    privateKey = creds.private_key || "";
+  } catch {
+    email = "";
+  }
+  if (!email) email = await runtimeSignerEmail();
+  if (privateKey) {
+    const key = privateKey;
+    return {
+      email,
+      sign: async (payload) => createSign("RSA-SHA256").update(payload).sign(key),
+    };
+  }
+  return {
+    email,
+    sign: async (payload) => {
+      const url = `https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/${encodeURIComponent(email)}:signBlob`;
+      const res = await client.request<{ signedBlob?: string }>({
+        url,
+        method: "POST",
+        data: { payload: Buffer.from(payload).toString("base64") },
+      });
+      const signed = res.data?.signedBlob;
+      if (!signed) throw new Error("verdict signBlob empty");
+      return Buffer.from(signed, "base64");
+    },
+  };
+}
+
+export async function signedReadUrl(object: string): Promise<string> {
+  if (!object || object.includes("..") || !object.startsWith("verdict/")) throw new Error("bad object");
+  const stamp = signingStamp();
+  const cacheKey = `${stamp.date}:${object}`;
+  const hit = signedUrlCache.get(cacheKey);
+  if (hit) return hit;
+  const signer = await getSigner();
+  const credential = `${signer.email}/${stamp.datestamp}/auto/storage/goog4_request`;
+  const pairs = [
+    ["X-Goog-Algorithm", "GOOG4-RSA-SHA256"],
+    ["X-Goog-Credential", credential],
+    ["X-Goog-Date", stamp.date],
+    ["X-Goog-Expires", String(STILL_URL_TTL_S)],
+    ["X-Goog-SignedHeaders", "host"],
+  ].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  const canonicalQuery = pairs.map(([k, v]) => `${encodeRfc3986(k)}=${encodeRfc3986(v)}`).join("&");
+  const path = `/${BUCKET}/${object.split("/").map(encodeRfc3986).join("/")}`;
+  const canonical = ["GET", path, canonicalQuery, "host:storage.googleapis.com\n", "host", "UNSIGNED-PAYLOAD"].join("\n");
+  const hash = createHash("sha256").update(canonical).digest("hex");
+  const stringToSign = ["GOOG4-RSA-SHA256", stamp.date, `${stamp.datestamp}/auto/storage/goog4_request`, hash].join("\n");
+  const signature = (await signer.sign(stringToSign)).toString("hex");
+  const url = `https://storage.googleapis.com${path}?${canonicalQuery}&X-Goog-Signature=${signature}`;
+  signedUrlCache.set(cacheKey, url);
+  if (signedUrlCache.size > 4000) {
+    for (const key of signedUrlCache.keys()) {
+      if (!key.startsWith(stamp.date)) signedUrlCache.delete(key);
+    }
+  }
+  return url;
+}
+
+function stillObject(stillUrl: string, session: string): string | null {
+  if (!stillUrl || /^https?:\/\//i.test(stillUrl)) return null;
+  const q = stillUrl.indexOf("?");
+  const params = new URLSearchParams(q >= 0 ? stillUrl.slice(q + 1) : "");
+  const file = params.get("file") || "";
+  const sess = params.get("session") || session;
+  if (
+    !file ||
+    !sess ||
+    file.includes("..") ||
+    sess.includes("..") ||
+    file.includes("/") ||
+    file.includes("\\") ||
+    sess.includes("/") ||
+    sess.includes("\\")
+  ) {
+    return null;
+  }
+  return `verdict/stills/${sess}/${file}`;
+}
+
+async function attachSignedStills(sessions: Array<Record<string, unknown>>) {
+  const frames: Array<Record<string, unknown>> = [];
+  const objects: string[] = [];
+  for (const sessionRow of sessions) {
+    const session = String(sessionRow.session || "");
+    for (const episode of (sessionRow.episodes as Array<Record<string, unknown>>) || []) {
+      if (!episode.in_chunk) continue;
+      for (const frame of (episode.frames as Array<Record<string, unknown>>) || []) {
+        const object = stillObject(String(frame.still_url || ""), session);
+        if (!object) continue;
+        frames.push(frame);
+        objects.push(object);
+      }
+    }
+  }
+  if (!objects.length) return;
+  let signingOff = false;
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < objects.length && !signingOff) {
+      const index = cursor++;
+      try {
+        frames[index].still_url = await signedReadUrl(objects[index]);
+      } catch (err) {
+        signingOff = true;
+        console.error("verdict still sign failed", err);
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(20, objects.length) }, () => worker()));
+}
+
 export async function verdictStretchAudio(session: string, t0: number, t1: number): Promise<Buffer | null> {
   if (!session || session.includes("..") || session.includes("/") || session.includes("\\")) return null;
   return gcsGet(`verdict/audio/${verdictSafeId(verdictKey(session, t0, t1))}.wav`);
@@ -197,6 +360,7 @@ export async function readVerdictTriage(): Promise<Record<string, unknown> | nul
   chunk.in_chunk = next.size;
   chunk.pending_total = Math.max(0, publishedPending - Object.keys(done).length);
   chunk.done_total = Number(chunk.done_total || 0) + Object.keys(done).length;
+  await attachSignedStills(sessions);
   return { ...triage, sessions, human_frames: human, human_done: done, chunk };
 }
 

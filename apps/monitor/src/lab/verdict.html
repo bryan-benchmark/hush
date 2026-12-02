@@ -462,6 +462,7 @@ const BASE = (location.pathname === '/verdict' || location.pathname.startsWith('
   ? '/verdict' : '';
 function apiUrl(path) {
   if (!path) return BASE || '/';
+  if (/^https?:\/\//i.test(path)) return path;
   return BASE + (path.startsWith('/') ? path : '/' + path);
 }
 /** Tiny inline SVGs — same audit language as /dashboard. */
