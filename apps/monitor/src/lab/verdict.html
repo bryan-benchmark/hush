@@ -726,8 +726,12 @@ function sigChip(kind, label, L) {
 function renderMain() {
   const main = document.getElementById('main');
   if (!selected) {
+    const pending = (DATA && DATA.chunk && DATA.chunk.pending_total) || 0;
+    const headline = pending > 0
+      ? `${pending} stretches still left. Reload if this page is empty.`
+      : 'Nothing in the queue — all stretches finished';
     main.innerHTML = `<div class="empty-box">
-      <div>Nothing in the queue — all stretches finished</div>
+      <div>${headline}</div>
       ${auditKeyHtml()}
       <div style="font-size:12px;max-width:42ch;line-height:1.4">When a stretch lands, each frame shows these four audits side by side so you can scan agreement at a glance.</div>
     </div>`;

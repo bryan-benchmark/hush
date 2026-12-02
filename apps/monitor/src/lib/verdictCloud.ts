@@ -36,10 +36,17 @@ let auth: GoogleAuth | null = null;
 const objectCache = new Map<string, Buffer>();
 let queueCache: { at: number; clips: VerdictClip[] } | null = null;
 
+const FRESH_OBJECTS = new Set(["verdict/index.json", "verdict/triage.json"]);
+
 async function gcsGet(object: string): Promise<Buffer | null> {
   if (!object || object.includes("..") || !object.startsWith("verdict/")) return null;
-  const hit = objectCache.get(object);
-  if (hit) return hit;
+  // The queue index changes every page upload. A Cloud Run instance was keeping
+  // the first copy forever, so the site stayed on a page whose stretches were
+  // already Done.
+  if (!FRESH_OBJECTS.has(object)) {
+    const hit = objectCache.get(object);
+    if (hit) return hit;
+  }
   if (!auth) auth = new GoogleAuth({ scopes: ["https://www.googleapis.com/auth/devstorage.read_only"] });
   const client = await auth.getClient();
   const token = await client.getAccessToken();
@@ -49,7 +56,7 @@ async function gcsGet(object: string): Promise<Buffer | null> {
   if (res.status === 404) return null;
   if (!res.ok) throw new Error(`verdict gcs ${res.status}`);
   const buf = Buffer.from(await res.arrayBuffer());
-  if (buf.length < 2_000_000) objectCache.set(object, buf);
+  if (!FRESH_OBJECTS.has(object) && buf.length < 2_000_000) objectCache.set(object, buf);
   return buf;
 }
 
@@ -320,11 +327,30 @@ export async function readVerdictTriage(): Promise<Record<string, unknown> | nul
   let pendingFromIndex = 0;
   if (index?.chunks?.length) {
     pendingFromIndex = Number(index.pending_total || 0);
-    const open = index.chunks.find((chunk) => (chunk.ids || []).some((id) => !done[id]));
-    if (open?.object) triage = await readVerdictJson<Record<string, unknown>>(open.object);
+    for (const entry of index.chunks) {
+      if (!(entry.ids || []).some((id) => !done[id])) continue;
+      const loaded = await readVerdictJson<Record<string, unknown>>(entry.object);
+      const ids = ((loaded?.chunk as { ready?: string[] } | undefined)?.ready || []).filter((id) => !done[id]);
+      if (!loaded || !ids.length) continue;
+      triage = loaded;
+      break;
+    }
+  } else {
+    triage = await readVerdictJson<Record<string, unknown>>("verdict/triage.json");
   }
-  if (!triage) triage = await readVerdictJson<Record<string, unknown>>("verdict/triage.json");
-  if (!triage) return null;
+  if (!triage) {
+    return {
+      sessions: [],
+      human_frames: {},
+      human_done: done,
+      chunk: {
+        ready: [],
+        in_chunk: 0,
+        pending_total: Math.max(0, pendingFromIndex - Object.keys(done).length),
+        done_total: Object.keys(done).length,
+      },
+    };
+  }
   const frameSnap = await adminDb().collection("verdict_frames").get();
   const bySession: Record<string, Record<string, string>> = {};
   for (const doc of frameSnap.docs) {
