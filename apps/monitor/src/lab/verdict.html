@@ -20,8 +20,12 @@
     --hi: #fef08a;
   }
   * { box-sizing: border-box; }
+  html, body { height: 100%; }
   body {
     margin: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
     font-family: "IBM Plex Sans", "Segoe UI", sans-serif;
     background:
       linear-gradient(180deg, #d7e4ec 0%, var(--bg) 220px),
@@ -40,11 +44,23 @@
   header h1 {
     margin: 0;
     font-family: "IBM Plex Sans", "Segoe UI", sans-serif;
-    font-size: 14px;
-    font-weight: 700;
-    letter-spacing: -0.01em;
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--muted);
   }
-  header .sub { margin: 2px 0 0; color: var(--muted); font-size: 11px; }
+  .air-channel, .air-program, .air-when {
+    font-weight: 700;
+    letter-spacing: -0.03em;
+    line-height: 1.05;
+    color: var(--ink);
+  }
+  .air-channel { font-size: 40px; margin-top: 2px; }
+  .air-program { font-size: 26px; margin-top: 2px; }
+  .air-when { font-size: 22px; margin-top: 2px; }
+  .air-channel:empty, .air-program:empty, .air-when:empty { display: none; }
+  header .sub { margin: 4px 0 0; color: var(--muted); font-size: 11px; }
   header .right {
     display: flex; align-items: flex-start; gap: 10px; flex-shrink: 0;
   }
@@ -86,11 +102,15 @@
     display: inline-block; width: 8px; height: 8px; border-radius: 2px;
     margin-right: 3px; vertical-align: -1px;
   }
-  .layout { display: grid; grid-template-columns: 260px 1fr; min-height: calc(100vh - 52px); padding-bottom: 72px; }
+  .layout {
+    display: grid; grid-template-columns: 260px 1fr;
+    flex: 1; min-height: 0; overflow: hidden;
+  }
   nav {
     border-right: 1px solid var(--line);
     background: rgba(247,250,252,.85);
     overflow: auto;
+    min-height: 0;
     padding: 8px;
   }
   .sess {
@@ -117,7 +137,13 @@
   .pill.drop { background: #f3e8ff; color: #6b21a8; }
   .nav-title { font-size: 12px; font-weight: 650; line-height: 1.25; }
   .nav-meta { margin-top: 2px; font-size: 11px; color: var(--muted); }
-  main { padding: 10px 14px 32px; overflow: auto; }
+  main {
+    padding: 10px 14px 76px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
   .hero-title {
     font-family: "IBM Plex Sans", "Segoe UI", sans-serif;
     font-size: 18px; margin: 0 0 2px; letter-spacing: -0.02em; font-weight: 700;
@@ -134,8 +160,8 @@
     background: var(--panel); border: 1px solid var(--line);
     border-radius: 10px; padding: 8px;
     display: flex; flex-direction: column;
+    flex: 1;
     min-height: 0;
-    max-height: calc(100vh - 220px);
   }
   .strip-head {
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
@@ -352,24 +378,33 @@
   .empty { color: var(--muted); padding: 40px; }
   .hdr-next { display: inline-flex; }
   @media (max-width: 960px) {
+    html, body { height: auto; overflow: auto; }
+    body { display: block; }
     header { flex-direction: column; gap: 6px; padding: 10px 12px; }
     header .right { width: 100%; justify-content: space-between; }
     .legend { max-width: none; display: none; }
     .hdr-next { display: none; }
-    .layout { grid-template-columns: 1fr; padding-bottom: calc(88px + env(safe-area-inset-bottom, 0px)); }
+    .layout {
+      display: block;
+      flex: none;
+      min-height: 0;
+      overflow: visible;
+      padding-bottom: calc(88px + env(safe-area-inset-bottom, 0px));
+    }
     nav {
       display: flex; gap: 8px; overflow-x: auto; border-right: 0;
       border-bottom: 1px solid var(--line); padding-bottom: 8px;
       -webkit-overflow-scrolling: touch;
     }
     nav button { min-width: 160px; flex: 0 0 auto; padding: 10px; }
-    main { padding: 8px 10px 20px; }
+    main { display: block; overflow: visible; padding: 8px 10px 20px; }
     .hero-title { font-size: 16px; }
     .hero-do { display: none; }
     .audit-key { display: none; }
     .meta-bar { font-size: 10px; }
     .listen { margin-bottom: 8px; }
-    .strip-wrap { max-height: none; border: 0; background: transparent; padding: 0; }
+    .strip { overflow: visible; }
+    .strip-wrap { flex: none; max-height: none; border: 0; background: transparent; padding: 0; }
     .strip-head { margin-bottom: 8px; }
     .card {
       grid-template-columns: 1fr;
@@ -433,6 +468,9 @@
 <header>
   <div class="titles">
     <h1>Verdict</h1>
+    <div class="air-channel" id="airChannel"></div>
+    <div class="air-program" id="airProgram"></div>
+    <div class="air-when" id="airWhen"></div>
     <p class="sub" id="hdr">Loading…</p>
   </div>
   <div class="right">
@@ -612,6 +650,14 @@ function setHumanLocal(session, t, val) {
   if (val) HUMAN[session][String(Number(t))] = val;
 }
 
+const CARD_RESULT_PILL = { junk_not_train: 'drop', show: 'review', ad: 'muter', mixed: 'review', partial: 'fix' };
+function cardResultPill(session, t0, t1, e) {
+  const rec = HUMAN_DONE[epKey(session, t0, t1)] || e?.human_done || null;
+  const cr = rec && rec.card_result;
+  if (!cr) return '';
+  const tip = `${cr.keep} show · ${cr.mute} ad · ${cr.drop} drop · ${cr.unmarked} unmarked`;
+  return `<div class="pill ${CARD_RESULT_PILL[cr.result] || 'review'}" title="${tip}">Final: ${cr.label}</div>`;
+}
 function isDone(session, t0, t1, e) {
   const key = epKey(session, t0, t1);
   return !!(HUMAN_DONE[key] || e?.human_done);
@@ -723,18 +769,47 @@ function sigChip(kind, label, L) {
     ${ico(kind)}<span class="lab">${label}</span><span class="mark ${L.cls}">${L.text}</span>
   </div>`;
 }
+function paintAir(session, offsetS) {
+  const ch = document.getElementById('airChannel');
+  const prog = document.getElementById('airProgram');
+  const when = document.getElementById('airWhen');
+  if (!ch || !prog || !when) return;
+  const air = (session && session.air) || {};
+  if (!air.started_utc) {
+    ch.textContent = '';
+    prog.textContent = '';
+    when.textContent = '';
+    return;
+  }
+  const t = new Date(new Date(air.started_utc).getTime() + (Number(offsetS) || 0) * 1000);
+  let program = air.program || '';
+  const ms = t.getTime();
+  for (const w of (air.windows || [])) {
+    const a = new Date(w.start_utc).getTime();
+    const b = w.end_utc ? new Date(w.end_utc).getTime() : (a + 30 * 60 * 1000);
+    if (ms >= a && ms < b && w.title) program = w.title;
+  }
+  ch.textContent = air.channel || '';
+  prog.textContent = program;
+  when.textContent = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/New_York',
+    weekday: 'long',
+    month: 'long',
+    day: 'numeric',
+    year: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  }).format(t);
+}
 function renderMain() {
   const main = document.getElementById('main');
   if (!selected) {
-    const pending = (DATA && DATA.chunk && DATA.chunk.pending_total) || 0;
-    const headline = pending > 0
-      ? `${pending} stretches still left. Reload if this page is empty.`
-      : 'Nothing in the queue — all stretches finished';
     main.innerHTML = `<div class="empty-box">
-      <div>${headline}</div>
+      <div>Nothing in the queue — all stretches finished</div>
       ${auditKeyHtml()}
       <div style="font-size:12px;max-width:42ch;line-height:1.4">When a stretch lands, each frame shows these four audits side by side so you can scan agreement at a glance.</div>
     </div>`;
+    paintAir(null, 0);
     updateNavButtons();
     return;
   }
@@ -785,6 +860,7 @@ function renderMain() {
   const audioUrl = apiUrl(`/audio?session=${encodeURIComponent(s.session)}&t0=${e.t0}&t1=${e.t1}&pad=${pad}`);
   main.innerHTML = `
     <div class="pill ${meta.pill}">${meta.title}</div>
+    ${cardResultPill(s.session, e.t0, e.t1, e)}
     <h2 class="hero-title">${Math.round(e.t0)}s → ${Math.round(e.t1)}s</h2>
     <div class="meta-bar">
       <span>Take <b>${shortSession(s.session)}</b></span>
@@ -801,11 +877,16 @@ function renderMain() {
     <div class="strip-wrap">
       <div class="strip-head">
         <p class="strip-label">${cutT != null ? (ico('ad') + ' Your cut @ ' + cutT + 's') : (ico('show') + ' / ' + ico('ad') + ' / Drop · dashed = suggested · double-tap Ad = cut')}</p>
-        <button type="button" class="strip-clear" id="btnClearHuman" title="Undo marks on this stretch (not Drop — Drop excludes junk from train)">Undo</button>
+        <div style="display:flex;gap:6px">
+          <button type="button" class="strip-clear" id="btnDropAll" title="Mark every frame in this stretch Drop and finish it (excludes all of it from train)">Drop all</button>
+          <button type="button" class="strip-clear" id="btnClearHuman" title="Undo marks on this stretch (not Drop — Drop excludes junk from train)">Undo</button>
+        </div>
       </div>
       <div class="strip" id="strip">${cards}</div>
     </div>
   `;
+  const openT = frames[selectedFrame] ? Number(frames[selectedFrame].t) : Number(e.t0);
+  paintAir(s, openT);
   updateNavButtons();
   const audio = document.getElementById('epAudio');
   const nowEl = document.getElementById('audioNow');
@@ -850,6 +931,7 @@ function renderMain() {
     if (nowEl && frames[selectedFrame]) {
       const takeT = Number(frames[selectedFrame].t);
       nowEl.textContent = `Take clock: ${takeT.toFixed(1)}s · frame ${selectedFrame + 1}/${frames.length}`;
+      paintAir(s, takeT);
     }
     updateNavButtons();
   }
@@ -861,6 +943,7 @@ function renderMain() {
     if (!audio || !frames.length) return;
     const takeT = Number(e.t0) - pad + audio.currentTime;
     if (nowEl) nowEl.textContent = `Take clock: ${takeT.toFixed(1)}s`;
+    paintAir(s, takeT);
     const i = frameIndexForTakeTime(takeT);
     if (i === selectedFrame) {
       main.querySelectorAll('.card').forEach(c => {
@@ -884,6 +967,8 @@ function renderMain() {
   }
   const clearBtn = document.getElementById('btnClearHuman');
   if (clearBtn) clearBtn.onclick = () => clearHumanStretch();
+  const dropAllBtn = document.getElementById('btnDropAll');
+  if (dropAllBtn) dropAllBtn.onclick = () => dropAllStretch();
   main.querySelectorAll('.card').forEach(card => {
     card.onclick = (ev) => {
       if (ev.target && ev.target.closest && ev.target.closest('[data-pick], .still-zoom')) return;
@@ -1164,6 +1249,21 @@ async function saveCutFromSelected() {
   }
 }
 
+async function dropAllStretch() {
+  const cur = currentEp();
+  if (!cur) return;
+  const frames = cur.e.frames || [];
+  if (!frames.length) return;
+  if (!confirm(`Drop all ${frames.length} frames in this stretch? Drop keeps all of them out of training.`)) return;
+  frames.forEach(fr => {
+    setHumanLocal(cur.s.session, fr.t, 'drop');
+    fr.human = 'drop';
+  });
+  paintChoices(cur.s.session, frames);
+  // markStretchDone saves every frame's mark and finishes the stretch in one request.
+  await markStretchDone();
+}
+
 async function clearHumanStretch() {
   const cur = currentEp();
   if (!cur) return;
@@ -1230,7 +1330,63 @@ async function loadChunk() {
   selectedFrame = 0;
   renderNav();
   renderMain();
+  maybePrefetch();
   return q.length;
+}
+
+// Fetch the next batch in the background when only a few cards are left,
+// so running out of the queue does not stall on the server.
+const PREFETCH_AT = 5;
+let PREFETCH = null;
+function startPrefetch() {
+  if (PREFETCH) return PREFETCH;
+  PREFETCH = fetch(apiUrl('/api/triage?chunk_size=' + CHUNK_SIZE))
+    .then(r => (r.ok ? r.json() : null))
+    .catch(() => null);
+  return PREFETCH;
+}
+function maybePrefetch() {
+  if (!PREFETCH && queueItems().length <= PREFETCH_AT) startPrefetch();
+}
+async function takeNextChunk() {
+  const blob = await startPrefetch();
+  PREFETCH = null;
+  return blob;
+}
+// Append new pending cards from a batch without touching the card on screen.
+function mergeChunk(blob) {
+  if (!blob || !Array.isArray(blob.sessions)) return 0;
+  if (!DATA.sessions) DATA.sessions = [];
+  let added = 0;
+  for (const [sess, marks] of Object.entries(blob.human_frames || {})) {
+    HUMAN[sess] = Object.assign({}, marks, HUMAN[sess] || {});
+  }
+  for (const [k, v] of Object.entries(blob.human_cuts || {})) {
+    if (!(k in HUMAN_CUTS)) HUMAN_CUTS[k] = v;
+  }
+  for (const [k, v] of Object.entries(blob.human_done || {})) {
+    if (!(k in HUMAN_DONE)) HUMAN_DONE[k] = v;
+  }
+  for (const bs of blob.sessions) {
+    let s = DATA.sessions.find(x => x.session === bs.session);
+    if (!s) {
+      s = Object.assign({}, bs, { episodes: [] });
+      DATA.sessions.push(s);
+    }
+    for (const be of bs.episodes || []) {
+      if (!be.in_chunk) continue;
+      if (HUMAN_DONE[epKey(bs.session, be.t0, be.t1)]) continue;
+      const exists = (s.episodes || []).some(e =>
+        Math.abs(Number(e.t0) - Number(be.t0)) < 1e-6 &&
+        Math.abs(Number(e.t1) - Number(be.t1)) < 1e-6
+      );
+      if (exists) continue;
+      s.episodes.push(be);
+      added++;
+    }
+  }
+  if (blob.chunk) DATA.chunk = blob.chunk;
+  return added;
 }
 
 let _stretchSaving = false;
@@ -1289,6 +1445,17 @@ async function markStretchDone() {
       DATA.chunk.done_total = (DATA.chunk.done_total || 0) + 1;
     }
     if (!queueItems().length) {
+      const blob = await takeNextChunk();
+      if (mergeChunk(blob) > 0) {
+        selectNextInQueue();
+        selectedFrame = 0;
+        updateHdr();
+        renderNav();
+        renderMain();
+        maybePrefetch();
+        updateNavButtons();
+        return;
+      }
       await loadChunk();
       updateNavButtons();
       return;
@@ -1297,6 +1464,7 @@ async function markStretchDone() {
     updateHdr();
     renderNav();
     renderMain();
+    maybePrefetch();
   } catch (err) {
     updateNavButtons();
     alert('Done failed: ' + err.message);
