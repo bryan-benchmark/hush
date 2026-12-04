@@ -26,10 +26,15 @@ function serviceAccountApp(): App | null {
       private_key?: string;
     };
     if (!json.client_email || !json.private_key) continue;
+    const projectId = json.project_id || process.env.FIREBASE_PROJECT_ID || "hushdev";
     return initializeApp(
       {
-        credential: cert(json),
-        projectId: json.project_id || process.env.FIREBASE_PROJECT_ID || "hushdev",
+        credential: cert({
+          projectId,
+          clientEmail: json.client_email,
+          privateKey: json.private_key,
+        }),
+        projectId,
       },
       name,
     );
