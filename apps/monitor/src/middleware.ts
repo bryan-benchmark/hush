@@ -14,7 +14,9 @@ export function middleware(request: NextRequest) {
       path === "/favicon.ico" ||
       path === "/crowd" ||
       path.startsWith("/crowd/") ||
-      path.startsWith("/api/crowd")
+      path.startsWith("/api/crowd") ||
+      path.startsWith("/brand/") ||
+      path === "/api/waitlist"
     ) {
       return NextResponse.next();
     }
