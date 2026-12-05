@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
-import { DM_Sans, Fraunces, IBM_Plex_Mono } from "next/font/google";
+import { Fraunces, IBM_Plex_Mono } from "next/font/google";
+import localFont from "next/font/local";
 import "./globals.css";
 
 const display = Fraunces({
@@ -8,10 +9,11 @@ const display = Fraunces({
   weight: ["500", "700"],
 });
 
-const body = DM_Sans({
+const body = localFont({
+  src: "./fonts/dm-sans-latin.woff2",
   variable: "--font-body",
-  subsets: ["latin"],
-  weight: ["400", "500", "600"],
+  weight: "400 600",
+  display: "swap",
 });
 
 const mono = IBM_Plex_Mono({
